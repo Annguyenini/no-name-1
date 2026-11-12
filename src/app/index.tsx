@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SignIn, SignUp } from '@/auth';
+import { ProfileScreen } from '@/profile/ProfileScreen';
 import { configureApi, ApiError } from '@/backend/api/client';
 import { auth_api } from '@/backend/api/auth';
 import { clearAuthSession } from '@/backend/auth.store';
@@ -136,8 +137,7 @@ export default function FrontendScreen() {
           </Text>
         )}
       </View>
-      {signed_in ? <View style={styles.account}>
-        <Text style={[styles.title, { color: theme.text }]}>You are signed in</Text>
+      {signed_in ? <ProfileScreen disabled={controls_disabled} onBusyChange={setBusy}>
         {!!session.user?.email && <Text style={{ color: theme.text }}>{session.user.email}</Text>}
         <Pressable
           accessibilityRole="button"
@@ -165,7 +165,7 @@ export default function FrontendScreen() {
             Clear local session and sign in
           </Text>
         </Pressable>
-      </View> : mode === 'signin'
+      </ProfileScreen> : mode === 'signin'
         ? <SignIn initial_email={signup_email} onSignedIn={() => { setMessage(''); }} onBusyChange={setBusy} />
         : <SignUp onBusyChange={setBusy} onSignedUp={(email) => {
             setSignupEmail(email); setMode('signin');

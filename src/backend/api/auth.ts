@@ -12,8 +12,8 @@ import { request, refreshSession } from './client';
 
 // Endpoint and request definitions from the source requirements. Requests run only when called.
 export const auth_api = {
-  signIn: (body: SignInRequest) => request<SignInResponse>('/auth/signin', { method: 'POST', body }),
-  signUp: (body: SignUpRequest) => request<unknown>('/auth/signup', { method: 'POST', body }),
+  signIn: (body: SignInRequest) => request<SignInResponse>('/auth/sign-in', { method: 'POST', body }),
+  signUp: (body: SignUpRequest) => request<unknown>('/auth/sign-up', { method: 'POST', body }),
   completeProfile: (body: CompleteProfileRequest) => request<unknown>('/users/profile', { method: 'POST', body, authenticated: true }),
   verifyEmail: (body: VerifyEmailRequest) => request<unknown>('/auth/verify-email', { method: 'POST', body }),
   // TODO: Confirm resend input before adding parameters.
