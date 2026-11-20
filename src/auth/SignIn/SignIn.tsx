@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useTheme } from '@/hooks/use-theme';
 import { auth_api } from '../../backend/api/auth';
@@ -81,8 +82,8 @@ function isSignInResponse(value: unknown): value is SignInResponse {
 
 export function SignIn({ initial_email = '', onSignedIn, onBusyChange }: SignInProps = {}) {
   const theme = useTheme();
-  const email_input = useRef<TextInput>(null);
-  const password_input = useRef<TextInput>(null);
+  const email_input = useRef<ComponentRef<typeof TextInput>>(null);
+  const password_input = useRef<ComponentRef<typeof TextInput>>(null);
   const submission_in_progress = useRef(false);
   const [email, setEmail] = useState(initial_email);
   const [password, setPassword] = useState('');
@@ -170,9 +171,9 @@ export function SignIn({ initial_email = '', onSignedIn, onBusyChange }: SignInP
           </View>
           <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy: status === 'loading' }}
             disabled={disabled} onPress={() => { void handleSubmit(); }}
-            style={({ pressed }) => [styles.button, { backgroundColor: theme.text, opacity: disabled || pressed ? 0.6 : 1 }]}>
-            {status === 'loading' && <ActivityIndicator color={theme.background} />}
-            <Text style={[styles.button_text, { color: theme.background }]}>
+            style={({ pressed }) => [styles.button, { backgroundColor: '#3155ef', opacity: disabled || pressed ? 0.6 : 1 }]}>
+            {status === 'loading' && <ActivityIndicator color="#fff" />}
+            <Text style={[styles.button_text, { color: '#fff' }]}>
               {status === 'loading' ? 'Signing in…' : status === 'success' ? 'Signed in' : 'Sign in'}
             </Text>
           </Pressable>
@@ -190,10 +191,10 @@ export function SignIn({ initial_email = '', onSignedIn, onBusyChange }: SignInP
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { flexGrow: 1, justifyContent: 'center', padding: 24 },
-  form: { width: '100%', maxWidth: 440, alignSelf: 'center', gap: 20 },
-  title: { fontSize: 32, fontWeight: '700' },
+  form: { width: '100%', maxWidth: 340, alignSelf: 'center', gap: 16, backgroundColor: '#fffdf9', padding: 24, borderRadius: 25 },
+  title: { fontFamily: 'Nunito', fontSize: 27, fontWeight: '900', textAlign: 'center' },
   field: { gap: 8 },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
+  input: { fontFamily: 'Nunito', backgroundColor: '#f2f4fb', minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
   button: { minHeight: 48, borderRadius: 12, padding: 14, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 },
-  button_text: { fontSize: 16, fontWeight: '600' },
+  button_text: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '800' },
 });

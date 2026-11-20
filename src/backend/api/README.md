@@ -2,6 +2,11 @@
 
 ## client.ts
 
+- Set `EXPO_PUBLIC_API_URL` in the project root `.env.local` to your backend's absolute HTTP(S) URL. `src/backend/config.ts` already reads this variable; no native dependency is needed.
+- Reload the app fully after changing the URL. The URL is public in the JavaScript bundle; do not put passwords or private keys in it.
+- This configures the API address; it does not host the backend. The phone still needs network access to the server (including Tailscale when using the existing development address).
+- For a cloud build, configure the same variable in the EAS environment used by that build; do not assume the ignored `.env.local` is uploaded. No EAS cloud variables were created by this local change.
+
 - Use one shared HTTP client. Call `configureApi('https://your-backend.example')` before sending requests; native apps require an absolute URL.
 - On a physical phone, the backend address must be reachable from that phone; localhost refers to the phone itself.
 - Serialize JSON and read responses according to the backend contract, including empty responses.

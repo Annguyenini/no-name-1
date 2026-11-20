@@ -54,9 +54,9 @@ export function SignUp({ onBusyChange, onSignedUp }: { onBusyChange?: (busy: boo
             editable={!disabled} secureTextEntry autoCapitalize="none" autoCorrect={false} autoComplete="new-password"
             returnKeyType="go" onSubmitEditing={() => { void submit(); }} />
           <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy }} disabled={disabled}
-            onPress={() => { void submit(); }} style={[styles.button, { backgroundColor: theme.text, opacity: disabled ? 0.6 : 1 }]}>
-            {busy && <ActivityIndicator color={theme.background} />}
-            <Text style={{ color: theme.background, fontWeight: '600' }}>{busy ? 'Creating account…' : complete ? 'Account created' : 'Sign up'}</Text>
+            onPress={() => { void submit(); }} style={[styles.button, { backgroundColor: '#3155ef', opacity: disabled ? 0.6 : 1 }]}>
+            {busy && <ActivityIndicator color="#fff" />}
+            <Text style={{ color: '#fff', fontFamily: 'Nunito', fontWeight: '800' }}>{busy ? 'Creating account…' : complete ? 'Account created' : 'Sign up'}</Text>
           </Pressable>
           <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>{message}</Text>
         </View>
@@ -66,8 +66,8 @@ export function SignUp({ onBusyChange, onSignedUp }: { onBusyChange?: (busy: boo
 }
 const styles = StyleSheet.create({
   content: { flexGrow: 1, justifyContent: 'center', padding: 24 },
-  form: { width: '100%', maxWidth: 440, alignSelf: 'center', gap: 12 },
-  title: { fontSize: 30, fontWeight: '700' },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
+  form: { width: '100%', maxWidth: 340, alignSelf: 'center', gap: 12, backgroundColor: '#fffdf9', padding: 24, borderRadius: 25 },
+  title: { fontFamily: 'Nunito', fontSize: 27, fontWeight: '900', textAlign: 'center' },
+  input: { fontFamily: 'Nunito', backgroundColor: '#f2f4fb', minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
   button: { minHeight: 48, borderRadius: 12, padding: 14, flexDirection: 'row', justifyContent: 'center', gap: 8 },
 });

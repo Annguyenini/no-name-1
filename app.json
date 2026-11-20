@@ -1,16 +1,22 @@
 {
   "expo": {
     "name": "no-name",
-    "slug": "no-name",
+    "slug": "vivu",
+    "owner": "no-name-v1",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "noname",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "ios": {
+      "bundleIdentifier": "com.nampham2.vivu",
       "icon": "./assets/expo.icon"
     },
     "android": {
+      "blockedPermissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -41,8 +47,28 @@
           "cameraPermission": false,
           "microphonePermission": false
         }
+      ],
+      "@rnmapbox/maps",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow no name to show your location on the map while you use the app.",
+          "locationAlwaysPermission": false,
+          "locationAlwaysAndWhenInUsePermission": false,
+          "motionUsagePermission": false,
+          "locationFullAccuracyPermission": false,
+          "isAndroidMotionActivityEnabled": false,
+          "isIosBackgroundLocationEnabled": false,
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
       ]
     ],
+    "extra": {
+      "eas": {
+        "projectId": "80b9fa53-2d26-4112-a790-5969a2204bf3"
+      }
+    },
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true

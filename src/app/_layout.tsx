@@ -1,6 +1,8 @@
-import { DarkTheme, DefaultTheme, ThemeProvider, Stack } from 'expo-router';
+import { DefaultTheme, ThemeProvider, Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { useFonts } from 'expo-font';
+import { useEffect } from 'react';
+import { StatusBar } from 'expo-status-bar';
 import {AuthProvider} from '@/backend/AuthProvider'
 
 import type { PropsWithChildren } from 'react';
@@ -10,15 +12,16 @@ const DiagnosticsHost = __DEV__
   ? require('../debug/DevDiagnosticsHost').DevDiagnosticsHost
   : ({ children }: PropsWithChildren) => children;
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
 
-SplashScreen.preventAutoHideAsync();
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function TabLayout() {
-  const color_scheme = useColorScheme();
+  const [fonts_loaded, font_error] = useFonts({ Nunito: require('../../assets/fonts/Nunito.ttf') });
+  useEffect(() => { if (fonts_loaded || font_error) void SplashScreen.hideAsync(); }, [fonts_loaded, font_error]);
+  if (!fonts_loaded && !font_error) return null;
   return (
-    <ThemeProvider value={color_scheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
+    <ThemeProvider value={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, background: '#c9edff', primary: '#3155ef' } }}>
+      <StatusBar style="dark" />
 
       <DiagnosticsHost>
       <AuthProvider>

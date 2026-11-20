@@ -43,6 +43,9 @@ async function harness() {
       'react/jsx-runtime':pathToFileURL(require.resolve('react/jsx-runtime')).href,
       '@/hooks/use-theme':url(`export function useTheme(){return{text:'#000',text_secondary:'#555',background:'#fff',background_element:'#eee',background_selected:'#ddd'};}`),
       'expo-image-picker':picker,'expo-image-manipulator':manipulator,'expo-file-system':filesystem,'expo/fetch':network,
+      '@/components/ui/CenteredDialog':url('export function CenteredDialog({children}){return children;}'),
+      '@/components/GlobeBackdrop':url('export function GlobeBackdrop(){return null;}'),
+      '@/components/ui/PrimaryButton':url(`import React from ${JSON.stringify(pathToFileURL(require.resolve('react')).href)};export function PrimaryButton({label,disabled,busy}){return React.createElement('button',{disabled:disabled||busy},label);}`),
     };
     for(const match of [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].reverse()){
       const specifier=match[1];let target=replacements[specifier];
@@ -107,7 +110,7 @@ test('AVATAR-04 lost confirmation is uncertain; manual retry does not repeat PUT
  await assert.rejects(avatar.uploadAvatar(upload,null),e=>e.confirmation_uncertain===true);assert.equal(upload.uploaded,true);
  fail=false;await avatar.uploadAvatar(upload,null);assert.equal(h.context.puts.length,1);
 }));
-async function screen(h,request){h.context.request=request;const {ProfileScreen}=(await h.load('src/profile/ProfileScreen.tsx')).module;function render(){h.context.cursor=0;h.context.effects=[];return ProfileScreen({children:React.createElement('span',null,'ACCOUNT_CONTROLS')});}let tree=render();h.context.effects.forEach(f=>f());await flush();tree=render();return{render,tree,html:renderToStaticMarkup(tree)};}
+async function screen(h,request,props={}){h.context.request=request;const {ProfileScreen}=(await h.load('src/profile/ProfileScreen.tsx')).module;function render(){h.context.cursor=0;h.context.effects=[];return ProfileScreen({children:React.createElement('span',null,'ACCOUNT_CONTROLS'),...props});}let tree=render();h.context.effects.forEach(f=>f());await flush();tree=render();return{render,tree,html:renderToStaticMarkup(tree)};}
 test('UI-PROFILE-01 only GET me 404 opens creation, username and display name separate',()=>run(async h=>{
  const s=await screen(h,async()=>{throw new h.ApiError(404);});assert(s.html.includes('Create your profile'));assert(s.html.includes('Username'));assert(s.html.includes('Display name'));assert(s.html.includes('ACCOUNT_CONTROLS'));
 }));
@@ -163,4 +166,24 @@ test('PERMISSION-07 Settings action renders after permanent denial and handles o
  find(s.tree,n=>n.props?.label==='Choose a photo').props.onPress();await flush();let tree=s.render();
  const settings=find(tree,n=>n.props?.label==='Open Settings');assert(settings);h.context.settings_fail=true;settings.props.onPress();await flush();
  assert.equal(h.context.settings_calls,1);assert(renderToStaticMarkup(s.render()).includes('Unable to open Settings'));assert.equal(h.context.picker_calls,0);
+}));
+
+
+test('ONBOARDING-01 existing profile proceeds without requiring an avatar',()=>run(async h=>{
+ let complete=0;await screen(h,async()=>({...sample,avatar_properties:null}),{onboarding:true,onComplete(){complete++;}});
+ assert.equal(complete,1);
+}));
+test('ONBOARDING-02 profile fetch failure never opens the map',()=>run(async h=>{
+ let complete=0;const s=await screen(h,async()=>{throw new h.ApiError(503);},{onboarding:true,onComplete(){complete++;}});
+ assert.equal(complete,0);assert(s.html.includes('Retry profile'));assert(!s.html.includes('Username'));
+}));
+test('ONBOARDING-03 creation leads to optional avatar and skip never uploads',()=>run(async h=>{
+ let complete=0;const s=await screen(h,async()=>{throw new h.ApiError(404);},{onboarding:true,onComplete(){complete++;}});
+ find(s.tree,n=>n.props?.accessibilityLabel==='Username').props.onChangeText('user123');
+ find(s.tree,n=>n.props?.accessibilityLabel==='Display name').props.onChangeText('Jamie');
+ h.context.request=async()=>sample;
+ find(s.render(),n=>n.props?.label==='That’s me →').props.onPress();await flush();
+ assert.equal(complete,0);const tree=s.render();assert(renderToStaticMarkup(tree).includes('Put a face to it.'));
+ find(tree,n=>n.props?.label==='Skip for now').props.onPress();assert.equal(complete,1);
+ assert.equal(h.context.puts.length,0);assert.equal(h.context.permission_requests.length,0);
 }));

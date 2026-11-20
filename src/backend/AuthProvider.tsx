@@ -176,6 +176,7 @@ export function AuthProvider({
           </>
         ) : (
           <>
+            <Text style={{ fontFamily: 'Nunito', fontSize: 36, fontWeight: '900', color: '#202b53' }}>no name ✳</Text>
             <ActivityIndicator color={theme.text} />
 
             <Text style={{ color: theme.text }}>

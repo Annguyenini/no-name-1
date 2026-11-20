@@ -9,11 +9,11 @@ import { Platform } from 'react-native';
 
 export const colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    background_element: '#F0F0F3',
-    background_selected: '#E0E1E6',
-    text_secondary: '#60646C',
+    text: '#202b53',
+    background: '#c9edff',
+    background_element: '#fffdf9',
+    background_selected: '#ffe57a',
+    text_secondary: '#626b86',
   },
   dark: {
     text: '#ffffff',

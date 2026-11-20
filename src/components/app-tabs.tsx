@@ -5,7 +5,7 @@ import { colors as theme_colors } from '@/constants/theme';
 
 export default function AppTabs() {
   const scheme = useColorScheme();
-  const colors = theme_colors[scheme === 'unspecified' ? 'light' : scheme];
+  const colors = theme_colors[scheme === 'dark' ? 'dark' : 'light'];
 
   return (
     <NativeTabs

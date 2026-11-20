@@ -31,8 +31,6 @@ export interface TokenValidationResponse {
   user_id: string;
 }
 
-export interface TokenValidationResponse {user_id: string;}
-
 /** initializing prevents navigation before session checks; onboarding statuses are proposed. */
 export type AuthStatus = 'initializing' | 'signedOut' | 'needsEmailVerification' | 'needsProfile' | 'authenticated';
 
