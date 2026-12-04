@@ -20,11 +20,11 @@ export interface SignInProps {
 }
 
 function errorMessage(error: unknown): { status: SignInStatus; message: string } {
-  
+
   if(error instanceof TokenStorageError){
     return{
       status: 'serverError',
-      message: 
+      message:
         'Unable to save your session on this device.Please retry',
     };
   }
@@ -57,25 +57,25 @@ function isSignInResponse(value: unknown): value is SignInResponse {
   typeof value.access_token !== 'string' || !value.access_token.trim())
   {
     return false;
-  } 
+  }
 
   if ('refresh_token' in value && value.refresh_token !== undefined
     && (typeof value.refresh_token !== 'string' || !value.refresh_token.trim()))
-  { 
+  {
     return false;
-  }    
-  
-  if ('user' in value && value.user !== undefined) 
-  {  
+  }
+
+  if ('user' in value && value.user !== undefined)
+  {
     const user = value.user;
-    if (typeof user !== 'object' || user === null|| !('id' in user) || 
-        typeof user.id !== 'string'|| !('email' in user) || 
-        typeof user.email !== 'string'|| 
-        ('username' in user && user.username !== undefined && typeof user.username !== 'string')) 
+    if (typeof user !== 'object' || user === null|| !('id' in user) ||
+        typeof user.id !== 'string'|| !('email' in user) ||
+        typeof user.email !== 'string'||
+        ('username' in user && user.username !== undefined && typeof user.username !== 'string'))
       {
         return false;
       }
-  
+
   }
   return true;
 }
@@ -113,8 +113,9 @@ export function SignIn({ initial_email = '', onSignedIn, onBusyChange }: SignInP
     setStatus('loading');
     onBusyChange?.(true);
     try {
-      // POST /auth/sign-in: send only identifier and password.
+      // POST /auth/sign-in: send only identifier and password
       const response = await auth_api.signIn({ identifier, password });
+      console.log(response)
       if (!isSignInResponse(response)) throw new ApiError(200, 'INVALID_RESPONSE');
       if (__DEV__) {
         const { logSignInResponse } = require('../../debug/live-auth-diagnostics');
@@ -132,6 +133,8 @@ export function SignIn({ initial_email = '', onSignedIn, onBusyChange }: SignInP
       const result = errorMessage(error);
       setStatus(result.status);
       setMessage(result.message);
+      console.error(error)
+
       return;
     } finally {
       submission_in_progress.current = false;

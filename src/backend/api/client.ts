@@ -114,7 +114,9 @@ async function sendRequest(
       signal: options.signal,
       cache: 'no-store',
     });
-  } catch {
+  } catch (err) {
+    console.error(err)
+
     checkCancellation(options.signal);
     throw new ApiError(0, 'NETWORK_ERROR');
   }

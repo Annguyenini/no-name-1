@@ -4,8 +4,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { GlobeBackdrop } from '@/components/GlobeBackdrop';
 import { CenteredDialog } from '@/components/ui/CenteredDialog';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { LocationAccessDialog } from './LocationAccessDialog';
-import { useForegroundLocation } from './useForegroundLocation';
 import { mapbox_public_token } from './map.config';
 import MapViewport from './MapViewport';
 
@@ -17,13 +15,11 @@ export function MapScreen() {
   return <ConfiguredMap />;
 }
 function ConfiguredMap() {
-  const location = useForegroundLocation();
   const [map_error, setMapError] = useState(false);
   const [map_key, setMapKey] = useState(0);
   return <View style={styles.screen}>
-    <MapViewport key={map_key} position={location.phase === 'ready' ? location.position : null} onError={() => setMapError(true)} onReady={() => setMapError(false)} />
+    <MapViewport key={map_key} onError={() => setMapError(true)} onReady={() => setMapError(false)} />
     <SafeAreaView pointerEvents="none" style={styles.header}><Text style={styles.brand}>no name ✳</Text></SafeAreaView>
-    <LocationAccessDialog phase={location.phase} onRequest={location.requestAccess} onRetry={location.retry} />
     {map_error && <CenteredDialog><Text style={styles.title}>The map couldn’t load.</Text><Text style={styles.copy}>Check your connection and try again.</Text>
       <PrimaryButton label="Retry map" onPress={() => { setMapError(false); setMapKey(value => value + 1); }} /></CenteredDialog>}
   </View>;
