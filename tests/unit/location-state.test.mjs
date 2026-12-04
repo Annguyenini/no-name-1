@@ -28,16 +28,16 @@ test('Native configuration requests no background, motion or foreground-service 
   assert(config.expo.android.blockedPermissions.includes('android.permission.RECORD_AUDIO'));
 });
 
-async function locationHarness() {
-  const context = { states: [], refs: [], cursor: 0, effects: [], permission: { granted: false, canAskAgain: true, status: 'undetermined' }, requested: 0, watches: 0, removed: 0, services: true };
+async function locationHarness(platform = 'android') {
+  const context = { platform, states: [], refs: [], cursor: 0, effects: [], permission: { granted: false, canAskAgain: true, status: 'undetermined' }, requested: 0, watches: 0, removed: 0, services: true };
   const id = crypto.randomUUID();
   globalThis.__location_tests ??= new Map(); globalThis.__location_tests.set(id, context);
   const url = text => 'data:text/javascript;base64,' + Buffer.from(text).toString('base64');
   const prefix = `const c=globalThis.__location_tests.get('${id}');`;
   const modules = {
     react: url(prefix + `export function useState(initial){const i=c.cursor++;if(!(i in c.states))c.states[i]=initial;return[c.states[i],v=>{c.states[i]=typeof v==='function'?v(c.states[i]):v;}];}export function useRef(initial){const i=c.cursor++;return c.refs[i]??=( {current:initial} );}export function useEffect(f){c.effects.push(f);}export function useCallback(f){return f;}`),
-    'react-native': url(prefix + `export const AppState={addEventListener:(name,f)=>{c.lifecycle=f;return{remove(){}};}};`),
-    'expo-location': url(prefix + `export const Accuracy={Balanced:3};export async function getForegroundPermissionsAsync(){return c.permission;}export async function requestForegroundPermissionsAsync(){c.requested++;return c.permission;}export async function hasServicesEnabledAsync(){return c.services;}export async function watchPositionAsync(options,f,error){c.watches++;c.fix=f;c.error=error;return{remove(){c.removed++;}};}`),
+    'react-native': url(prefix + `export const Platform={OS:c.platform};export const AppState={addEventListener:(name,f)=>{c.lifecycle=f;return{remove(){}};}};`),
+    'expo-location': url(prefix + `export const Accuracy={Balanced:3,High:4};export async function getForegroundPermissionsAsync(){return c.permission;}export async function requestForegroundPermissionsAsync(){c.requested++;return c.permission;}export async function hasServicesEnabledAsync(){return c.services;}export async function watchPositionAsync(options,f,error){c.watches++;c.options=options;c.fix=f;c.error=error;return{remove(){c.removed++;}};}`),
     './location-state': url(compiled),
   };
   let code = ts.transpileModule(await readFile(new URL('../../src/map/useForegroundLocation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -72,3 +72,20 @@ test('Disabled services never start a GPS subscription', async () => {
   try { await flush(); h.context.permission = { granted: true, canAskAgain: true, status: 'granted' }; h.context.services = false; h.render().retry(); await flush(); assert.equal(h.render().phase, 'services-off'); assert.equal(h.context.watches, 0); }
   finally { h.dispose(); }
 });
+
+for (const [platform, expected_accuracy] of [['android', 4], ['ios', 3]]) {
+  test(`${platform} foreground location uses the appropriate provider priority`, async () => {
+    const h = await locationHarness(platform);
+    try {
+      await flush();
+      h.context.permission = { granted: true, canAskAgain: true, status: 'granted' };
+      h.render().retry(); await flush();
+      assert.equal(h.context.options.accuracy, expected_accuracy);
+      assert.equal(h.context.options.distanceInterval, 10);
+      assert.equal(h.context.options.timeInterval, 3000);
+      h.context.fix({ coords: { latitude: 37.421998, longitude: -122.084, accuracy: 5 } });
+      assert.equal(h.render().phase, 'ready');
+      assert.equal(h.render().position.latitude, 37.421998);
+    } finally { h.dispose(); }
+  });
+}

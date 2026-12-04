@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import { permissionPhase, validPosition } from './location-state';
 import type { LocationPhase, MapPosition } from './map.types';
@@ -49,7 +49,13 @@ export function useForegroundLocation() {
       timer.current = setTimeout(() => {
         if (current()) { stop(); setPosition(null); setPhase('timeout'); }
       }, 20000);
-      const watch = await Location.watchPositionAsync({ accuracy: Location.Accuracy.Balanced, distanceInterval: 10, timeInterval: 3000 }, result => {
+      // Android's balanced priority can wait on network positioning without
+      // requesting GPS, so emulator GPS fixes may never reach this subscription.
+      const watch = await Location.watchPositionAsync({
+        accuracy: Platform.OS === 'android' ? Location.Accuracy.High : Location.Accuracy.Balanced,
+        distanceInterval: 10,
+        timeInterval: 3000,
+      }, result => {
         if (!current()) return;
         const next = { latitude: result.coords.latitude, longitude: result.coords.longitude, accuracy: result.coords.accuracy };
         if (!validPosition(next)) return;

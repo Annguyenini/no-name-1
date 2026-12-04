@@ -154,3 +154,82 @@
 - Backend address is private; phone reachability still needs verification.
 - No additional application dependencies or permissions introduced.
 
+## 2026-12-02 / Android file setup only
+- User approved Android-first file/configuration setup while installing Android
+  Studio; avoid application logic changes and preserve existing iOS code.
+- Added android.package = com.nampham2.vivu in app.json and android:build =
+  expo run:android in package.json. Preserved pre-existing uncommitted app.json
+  changes (iOS encryption declaration and Android foreground location permissions).
+- Added MapViewport.android.tsx and MapViewport.ios.tsx. Both only re-export the
+  unchanged MapViewport.native.tsx. No renderer, GPS, auth, profile or UI logic changed.
+- Added ANDROID-DEVELOPMENT.md with SDK/emulator preparation, build commands,
+  environment/backend requirements and runtime acceptance checks.
+- Compared all existing tracked src file hashes before/after: unchanged. Confirmed
+  app.json changed only by the added Android package; package.json changed only by
+  the new script. package-lock.json and eas.json remained unchanged.
+- Validation: TypeScript passed; lint passed with 0 errors and 9 existing warnings;
+  all 62 existing tests passed. No new tests or dependencies were introduced.
+- Did not generate android/ or ios/, install SDK tools, edit local environment
+  variables, initiate a native/cloud build, commit or push in this step.
+- Next after Android Studio installation: verify Java/SDK/adb and a running emulator,
+  then run npm run android:build -- --device from the Expo project. Native build,
+  Mapbox rendering, backend connectivity and on-device behavior remain unverified.
+
+
+## 2026-12-02 / Windows relocation and first Android native build
+- User approved moving frontend from the OneDrive Expo project folder to C:\dev\no-name.
+- Move-Item stopped on OneDrive read-only directories; Robocopy completed file transfer. Git status was verified unchanged after relocation; .git and .env.local were preserved. The old root was empty at verification but Windows initially kept it locked.
+- Reinstalled dependencies with npm ci using the existing lockfile. No application dependency upgrades or feature changes.
+- JDK: Android Studio jbr 25.0.4.1. Gradle wrapper: 9.4.1. SDK: C:\Users\phamn\AppData\Local\Android\Sdk.
+- Short path fixed Worklets mkdir failure, but Ninja 1.10.2 still failed on Gesture Handler paths over 260 characters.
+- Windows LongPathsEnabled was already 1; no registry changes made.
+- With user approval, installed SDK CMake 3.31.6 (Ninja 1.12.1). The installed sdkmanager wrapper first downloaded Android CLI; installation succeeded via android.exe --no-metrics sdk install cmake/3.31.6.
+- Selected CMake only for the build process through ORG_GRADLE_PROJECT_android.cmakeVersion=3.31.6. No global Gradle configuration or app config changes for this fix.
+- Android build SUCCESSFUL (6m 24s); installed android/app/build/outputs/apk/debug/app-debug.apk on emulator-5554 (Pixel 10 Pro), package com.nampham2.vivu.
+- TypeScript passed; lint passed with 9 existing warnings.
+- Metro started with npx expo start --dev-client --localhost --port 8081. adb reverse tcp:8081 tcp:8081 connects emulator localhost to Metro.
+- Initial automatic launch used an unreachable LAN IP. Reopened using exp+vivu://?__expo_url=http%3A%2F%2F127.0.0.1%3A8081.
+- User explicitly approved ACCESS_LOCAL_NETWORK on emulator; granted only that permission. Restarted Metro with --clear --max-workers 2, confirmed Android bundle HTTP 200, and force-reopened app after stale loading session. Welcome UI visually verified on emulator. Authentication and Mapbox rendering after login remain unverified. Metro is left running for user testing. Screenshot: .expo/noname-launch.png.
+
+### CMD commands for subsequent native rebuilds
+Run in the same CMD window (session-only environment settings):
+```cmd
+cd /d C:\dev\no-name
+set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr"
+set "ANDROID_HOME=C:\Users\phamn\AppData\Local\Android\Sdk"
+set "PATH=%JAVA_HOME%\bin;%ANDROID_HOME%\platform-tools;%ANDROID_HOME%\emulator;%PATH%"
+set "ORG_GRADLE_PROJECT_android.cmakeVersion=3.31.6"
+npx expo run:android --device emulator-5554
+```
+For JS-only development, start Metro with npx expo start --dev-client --localhost and use adb reverse tcp:8081 tcp:8081 when needed.
+
+## 2026-12-03 / Foreground location timeout investigation
+- Active frontend remains C:\dev\no-name. No dependency, native permission, backend, or auth changes in this fix.
+- Observed emulator location permission granted but no fresh fix with Android Balanced priority. Installed expo-location maps Balanced to PRIORITY_BALANCED_POWER_ACCURACY, which can wait on network positioning without requesting GPS.
+- Updated useForegroundLocation.ts to request High accuracy on Android; iOS remains Balanced. Existing 10 m / 3 s settings, 20 s initial timeout, permission gating, and background/unmount cleanup remain. High accuracy may consume more battery while the foreground map is open; it does not guarantee a GPS fix or override approximate permission.
+- Added Android/iOS provider-option regression coverage to the existing hook harness. npm test: 64/64 passed; npx tsc --noEmit passed; npx expo lint: 0 errors, 9 existing warnings.
+- Emulator DNS failed for api.mapbox.com even though raw IP connectivity worked. Emulator was launched with -dns-server 8.8.8.8,1.1.1.1 -no-snapshot-load. DNS became functional after setting emulator-only global private_dns_mode to off (previous value: null/unset). No Windows DNS or Tailscale changes. To restore the previous emulator value: adb shell settings delete global private_dns_mode.
+- Windows request to configured API root returned HTTP 200. Emulator could ping the configured API host. These checks do not prove authenticated API endpoints work.
+- Runtime verification is pending: restored session showed cannot-be-renewed UI; source maps that message to REFRESH_REJECTED or NO_REFRESH_TOKEN. User proceeded to sign-in; latest observed UI said Incorrect email or password. Do not bypass auth or claim GPS/map runtime success. Await successful user sign-in, then verify a fresh emulator GPS fix reaches the map, marker updates, and background/foreground recovery works.
+- Metro is running on localhost:8081 with adb reverse; no native rebuild is needed for this TypeScript-only change. Development URI: exp+vivu://?__expo_url=http%3A%2F%2F127.0.0.1%3A8081.
+
+### Follow-up runtime checks after user signed in
+- User reached the actual native Mapbox screen. The Finding your spot dialog was absent and camera had centered on the emulator sample near 37.421998,-122.084000.
+- dumpsys location confirmed the app's active HIGH_ACCURACY GPS request at 3 s and GPS/fused fixes. Pressing Home removed the active GPS provider request (OFF). Bringing MainActivity back restored the request and accepted a new simulated fix at 37.422400,-122.084000. Restored the original emulator sample afterward. These are simulated coordinates, not the user's physical location.
+- Map rendering remains incomplete: vector labels/roads render, but satellite tiles fail with HTTP 429 Too Many Requests. One manual Retry map did not resolve the visible error. Do not continuously retry.
+- A direct Windows request for the same satellite tile with the existing public token also returned 429, body {"message":"Too Many Requests"}, X-Rate-Limit-Limit=-1, interval=60, no Retry-After. This does not establish an account/billing cause; token and account settings were not changed.
+- Separate direct checks: satellite-streets-v12 style HTTP 200; terrain TileJSON metadata HTTP 200. Metadata success does not prove terrain tiles/rendering work. Mapbox status reported all systems operational at check time; an earlier resolved terrain 503 incident is not evidence for this satellite 429.
+- Remaining blocker: user to inspect their Mapbox account notices or obtain clarification from Mapbox support on the satellite 429. Position marker is obscured by the map error dialog; no claim of complete visual marker/terrain acceptance. No further code changes in this follow-up; previous 64 tests/typecheck/lint results still apply.
+
+### Satellite 429 follow-up (2026-12-03 PST)
+- User reports no warning on Mapbox account dashboard.
+- Single follow-up satellite tile request still returned 429 at 2026-12-04 03:45:48 UTC (2026-12-03 19:45:48 PST).
+- Response: {"message":"Too Many Requests"}; X-Rate-Limit-Limit=-1, interval=60, reset=1796356008. No Retry-After or X-Request-ID header.
+- CloudFront request identifier for Mapbox support: JgYxMElwAUbZ1SfbQF7k2N-Ue5l3L6rCc9Ry6tBje9zqdU2dvosjKw==
+- No account restriction/billing cause established. Ask Mapbox to explain the satellite-specific 429 and limit=-1. Do not infer that payment or token replacement is required. No support message sent.
+
+### Research and final configuration check before GitHub push
+- Closely matching public report: https://github.com/mapbox/mapbox-gl-js/issues/13744 . Its comment points to demo-account satellite restrictions; the issue remains open without reporter-confirmed resolution.
+- Official signup guide explicitly excludes Raster Tiles API from trial access without a payment method: https://docs.mapbox.com/accounts/guides/signup/#limits . Account type remains unconfirmed, so this is a diagnostic lead, not proof of this account's restriction. No billing/token changes made.
+- Rechecked app.json Android coarse/fine location permissions and confirmed both are granted in the installed app. Emulator accepted a new fake location at 37.331913,-122.063382; satellite HTTP 429 persisted. No app.json modification was needed for that check.
+- Prepared current Android setup, GPS fix, regression tests and updated development notes for the user's requested GitHub push. Local environment files and generated native/build files remain excluded.
