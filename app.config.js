@@ -20,7 +20,6 @@ module.exports = {
     android: {
       package: 'com.nonamev1.vivu',
       blockedPermissions: [
-        'android.permission.CAMERA',
         'android.permission.RECORD_AUDIO',
       ],
       adaptiveIcon: {
@@ -50,12 +49,14 @@ module.exports = {
         },
       ],
       'expo-secure-store',
+      'expo-sqlite',
+      './plugins/with-windows-cmake',
       [
         'expo-image-picker',
         {
           photosPermission:
-            'Allow this app to select a photo for your profile avatar.',
-          cameraPermission: false,
+            'Allow no name to select photos for your avatar and trip memories.',
+          cameraPermission: 'Allow no name to take photos for your trip memories.',
           microphonePermission: false,
         },
       ],

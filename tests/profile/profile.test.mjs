@@ -39,6 +39,7 @@ async function harness() {
     if(cache.has(relative))return cache.get(relative);
     let source=ts.transpileModule(await readFile(path.join(source_root,relative),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText;
     const replacements={
+      './ProfileProvider':url(prefix + `export function useProfile(){return c.profile_value;}`),
       './client':client,'@/backend/api/client':client,'react-native':native,'react':hooks,
       'react/jsx-runtime':pathToFileURL(require.resolve('react/jsx-runtime')).href,
       '@/hooks/use-theme':url(`export function useTheme(){return{text:'#000',text_secondary:'#555',background:'#fff',background_element:'#eee',background_selected:'#ddd'};}`),
@@ -110,7 +111,18 @@ test('AVATAR-04 lost confirmation is uncertain; manual retry does not repeat PUT
  await assert.rejects(avatar.uploadAvatar(upload,null),e=>e.confirmation_uncertain===true);assert.equal(upload.uploaded,true);
  fail=false;await avatar.uploadAvatar(upload,null);assert.equal(h.context.puts.length,1);
 }));
-async function screen(h,request,props={}){h.context.request=request;const {ProfileScreen}=(await h.load('src/profile/ProfileScreen.tsx')).module;function render(){h.context.cursor=0;h.context.effects=[];return ProfileScreen({children:React.createElement('span',null,'ACCOUNT_CONTROLS'),...props});}let tree=render();h.context.effects.forEach(f=>f());await flush();tree=render();return{render,tree,html:renderToStaticMarkup(tree)};}
+async function screen(h,request,props={}) {
+ h.context.request=request;
+ const {users_api,profileErrorMessage}=(await h.load('src/backend/api/users.ts')).module;
+ h.context.profile_value={profile:null,avatar_uri:null,loading:true,error:'',notice:'',cached:false,
+   updateProfile(profile){this.profile=profile;},async saveConfirmedAvatar(){},
+   async reload(){try{this.profile=await users_api.getMe();this.error='';}catch(error){if(error.status===404)this.profile=null;else this.error=profileErrorMessage(error);}finally{this.loading=false;}}};
+ await h.context.profile_value.reload();
+ const {ProfileScreen}=(await h.load('src/profile/ProfileScreen.tsx')).module;
+ function render(){h.context.cursor=0;h.context.effects=[];return ProfileScreen({children:React.createElement('span',null,'ACCOUNT_CONTROLS'),...props});}
+ let tree=render();h.context.effects.forEach(f=>f());await flush();tree=render();return{render,tree,html:renderToStaticMarkup(tree)};
+}
+
 test('UI-PROFILE-01 only GET me 404 opens creation, username and display name separate',()=>run(async h=>{
  const s=await screen(h,async()=>{throw new h.ApiError(404);});assert(s.html.includes('Create your profile'));assert(s.html.includes('Username'));assert(s.html.includes('Display name'));assert(s.html.includes('ACCOUNT_CONTROLS'));
 }));
@@ -124,7 +136,7 @@ test('UI-PROFILE-03 validation blocks invalid username and creation sends separa
  h.context.request=async()=>({...sample,display_name:'Separate name'});tree=s.render();find(tree,n=>n.props?.label==='Create profile').props.onPress();await flush();assert.deepEqual(h.context.calls.find(c=>c.path.endsWith('create-profile')).options.body,{username:'user123',display_name:'Separate name'});
 }));
 test('UI-PROFILE-04 existing profile has read-only username and editable display name',()=>run(async h=>{
- const s=await screen(h,async()=>sample);assert.equal(find(s.tree,n=>n.props?.accessibilityLabel==='Username').props.editable,false);assert.equal(find(s.tree,n=>n.props?.accessibilityLabel==='Display name').props.editable,true);assert(s.html.includes('Choose a photo'));
+ const s=await screen(h,async()=>sample);find(s.tree,n=>n.props?.label==='Edit profile').props.onPress();s.tree=s.render();assert.equal(find(s.tree,n=>n.props?.accessibilityLabel==='Username').props.editable,false);assert.equal(find(s.tree,n=>n.props?.accessibilityLabel==='Display name').props.editable,true);assert(renderToStaticMarkup(s.tree).includes('Choose a photo'));
 }));
 test('UI-PROFILE-05 creation conflict loads existing profile',()=>run(async h=>{
  let existing=false;const s=await screen(h,async p=>{if(p.endsWith('create-profile')){existing=true;throw new h.ApiError(409);}if(existing)return sample;throw new h.ApiError(404);});
@@ -163,8 +175,8 @@ test('PERMISSION-06 picker cancellation never creates an upload URL',()=>run(asy
 }));
 test('PERMISSION-07 Settings action renders after permanent denial and handles opening failure',()=>run(async h=>{
  const s=await screen(h,async()=>sample);h.context.permission={granted:false,canAskAgain:false,accessPrivileges:'none'};
- find(s.tree,n=>n.props?.label==='Choose a photo').props.onPress();await flush();let tree=s.render();
- const settings=find(tree,n=>n.props?.label==='Open Settings');assert(settings);h.context.settings_fail=true;settings.props.onPress();await flush();
+ find(s.tree,n=>n.props?.accessibilityLabel==='Change avatar').props.onPress();await flush();let tree=s.render();
+ const settings=find(tree,n=>n.props?.label==='Open photo settings');assert(settings);h.context.settings_fail=true;settings.props.onPress();await flush();
  assert.equal(h.context.settings_calls,1);assert(renderToStaticMarkup(s.render()).includes('Unable to open Settings'));assert.equal(h.context.picker_calls,0);
 }));
 

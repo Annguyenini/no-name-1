@@ -5,12 +5,8 @@ import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import {AuthProvider} from '@/backend/AuthProvider'
 
-import type { PropsWithChildren } from 'react';
 
-// The development module is not loaded in release mode.
-const DiagnosticsHost = __DEV__
-  ? require('../debug/DevDiagnosticsHost').DevDiagnosticsHost
-  : ({ children }: PropsWithChildren) => children;
+
 
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -22,12 +18,9 @@ export default function TabLayout() {
   return (
     <ThemeProvider value={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, background: '#c9edff', primary: '#3155ef' } }}>
       <StatusBar style="dark" />
-
-      <DiagnosticsHost>
       <AuthProvider>
         <Stack screenOptions = {{ headerShown:false}} />
       </AuthProvider>
-      </DiagnosticsHost>
 
     </ThemeProvider>
   );
