@@ -1,9 +1,9 @@
-import { DefaultTheme, ThemeProvider, Stack } from 'expo-router';
+import { DefaultTheme, ThemeProvider, Stack, router, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import {AuthProvider} from '@/backend/AuthProvider'
+import { AuthProvider, useAuthSession } from '@/backend/AuthProvider';
 
 
 
@@ -19,9 +19,27 @@ export default function TabLayout() {
     <ThemeProvider value={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, background: '#c9edff', primary: '#3155ef' } }}>
       <StatusBar style="dark" />
       <AuthProvider>
-        <Stack screenOptions = {{ headerShown:false}} />
+        <AuthenticatedRouter />
       </AuthProvider>
 
     </ThemeProvider>
   );
+}
+
+function AuthenticatedRouter() {
+  const session = useAuthSession();
+  const is_authenticated = session.status === 'authenticated';
+  const segments = useSegments();
+  const first_segment = segments[0] ?? '';
+
+  useEffect(() => {
+    if (session.status === 'initializing') return;
+    const is_authenticated_route = first_segment === '(main)' || first_segment === 'explore';
+    if (is_authenticated && !is_authenticated_route)
+      router.replace('/(main)/(tabs)');
+    else if (!is_authenticated && is_authenticated_route)
+      router.replace('/');
+  }, [first_segment, is_authenticated, session.status]);
+
+  return <Stack screenOptions={{ headerShown: false }} />;
 }
