@@ -3,7 +3,8 @@ import { Alert, Image, Pressable, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useLocalData } from '@/local/LocalDataProvider';
 import type { TripRepository } from '@/local/repository';
-import { mediaUri, saveErrorMessage } from '@/local/media';
+import { isVideoFile, mediaUri, saveErrorMessage } from '@/local/media';
+import TripVideo from '@/local/TripVideo';
 import { useProfile } from '@/profile/ProfileProvider';
 import { useLocalQuery } from '@/features/use-local-query';
 import { Button, Chip, Empty, Feedback, Page, ui } from '@/features/ui';
@@ -37,7 +38,7 @@ export default function TripDetailScreen() {
                 return <View key={memory.id} style={ui.card}>
         <View style={[ui.row, { justifyContent: 'space-between' }]}><View><Text style={ui.label}>{profile?.display_name || profile?.username}</Text><Text style={ui.small}>{new Date(memory.created_at).toLocaleString()} · {memory.source === 'camera' ? 'Camera' : 'Photo library'}</Text></View>
           {memory.owner_id === repo.user_id && <Pressable accessibilityRole="button" accessibilityLabel="Memory actions" onPress={() => memoryMenu(memory.id)} style={ui.icon}><Text style={ui.title}>⋮</Text></Pressable>}</View>
-        {uri ? <Pressable accessibilityRole="button" accessibilityLabel="View or edit photo" onPress={() => editMemory(memory.id)}><Image accessibilityLabel="Trip memory photo" source={{ uri }} style={{ width: '100%', height: 220, borderRadius: 18 }} resizeMode="cover"/></Pressable> : <Text style={ui.copy}>Photo file is missing from this phone.</Text>}
+        {uri ? isVideoFile(memory.file_name) ? <TripVideo uri={uri} style={{ width: '100%', height: 220, borderRadius: 18 }}/> : <Pressable accessibilityRole="button" accessibilityLabel="View or edit photo" onPress={() => editMemory(memory.id)}><Image accessibilityLabel="Trip memory photo" source={{ uri }} style={{ width: '100%', height: 220, borderRadius: 18 }} resizeMode="cover"/></Pressable> : <Text style={ui.copy}>Memory file is missing from this phone.</Text>}
         {!!memory.caption && <Text style={ui.copy}>{memory.caption}</Text>}<Text style={ui.small}>{memory.latitude === null ? 'No location attached' : `${memory.latitude.toFixed(5)}, ${memory.longitude!.toFixed(5)}`} · Saved locally</Text>
       </View>;
             })}

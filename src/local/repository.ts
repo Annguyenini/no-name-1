@@ -209,8 +209,8 @@ export class TripRepository {
         latitude: number | null;
         longitude: number | null;
     }) {
-        if (!/^[a-f0-9-]+\.jpg$/i.test(input.file_name))
-            return Promise.reject(new Error('Invalid local photo filename.'));
+        if (!/^[a-f0-9-]+\.(jpg|mp4|mov|m4v)$/i.test(input.file_name))
+            return Promise.reject(new Error('Invalid local memory media filename.'));
         if ((input.latitude === null) !== (input.longitude === null) || (input.latitude !== null && (!Number.isFinite(input.latitude) || Math.abs(input.latitude) > 90)) || (input.longitude !== null && (!Number.isFinite(input.longitude) || Math.abs(input.longitude) > 180)))
             return Promise.reject(new Error('Choose a valid location.'));
         return this.write(async (tx) => {

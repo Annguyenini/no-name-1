@@ -19,9 +19,6 @@ module.exports = {
     },
     android: {
       package: 'com.nonamev1.vivu',
-      blockedPermissions: [
-        'android.permission.RECORD_AUDIO',
-      ],
       adaptiveIcon: {
         backgroundColor: '#E6F4FE',
         foregroundImage: './assets/images/android-icon-foreground.png',
@@ -30,6 +27,7 @@ module.exports = {
       },
       predictiveBackGestureEnabled: false,
       permissions: [
+        'android.permission.CAMERA',
         'android.permission.ACCESS_COARSE_LOCATION',
         'android.permission.ACCESS_FINE_LOCATION',
       ],
@@ -56,10 +54,11 @@ module.exports = {
         {
           photosPermission:
             'Allow no name to select photos for your avatar and trip memories.',
-          cameraPermission: 'Allow no name to take photos for your trip memories.',
-          microphonePermission: false,
+          cameraPermission: 'Allow no name to take photos and record videos for your trip memories.',
+          microphonePermission: 'Allow no name to record audio in trip memory videos.',
         },
       ],
+      'expo-video',
       '@rnmapbox/maps',
       [
         'expo-location',

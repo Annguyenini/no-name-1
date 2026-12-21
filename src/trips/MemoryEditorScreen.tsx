@@ -5,7 +5,8 @@ import { randomUUID } from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { useLocalData } from '@/local/LocalDataProvider';
-import { assertStorage, chooseTripPhoto, discardUncommittedPhoto, mediaUri, persistTripPhoto, PhotoPermissionError, saveErrorMessage } from '@/local/media';
+import { assertStorage, chooseTripMedia, discardUncommittedPhoto, isVideoFile, mediaUri, persistTripMedia, PhotoPermissionError, saveErrorMessage } from '@/local/media';
+import TripVideo from '@/local/TripVideo';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
 export default function MemoryEditorScreen() {
     const { trip_id, memory_id } = useLocalSearchParams<{
@@ -17,6 +18,7 @@ export default function MemoryEditorScreen() {
     const [uri, setUri] = useState<string | null>(null);
     const [existing_file, setExistingFile] = useState<string | null>(null);
     const [source, setSource] = useState<'library' | 'camera'>('library');
+    const [is_video, setIsVideo] = useState(false);
     const [captured_at, setCapturedAt] = useState<string | null>(null);
     const [caption, setCaption] = useState('');
     const [point, setPoint] = useState<{
@@ -45,6 +47,7 @@ export default function MemoryEditorScreen() {
                         setUri(mediaUri(repo.scope, memory.file_name));
                         setExistingFile(memory.file_name);
                         setSource(memory.source);
+                        setIsVideo(isVideoFile(memory.file_name));
                         setCapturedAt(memory.captured_at);
                         setCaption(memory.caption);
                         setPoint(memory.latitude !== null ? { latitude: memory.latitude, longitude: memory.longitude! } : null);
@@ -53,13 +56,19 @@ export default function MemoryEditorScreen() {
                 const draft = await repo.getPickerDraft();
                 const pending = await ImagePicker.getPendingResultAsync();
                 if (active && draft?.trip_id === trip_id && (draft.memory_id ?? undefined) === memory_id && pending && 'assets' in pending && !pending.canceled && pending.assets?.[0]) {
-                    setUri(pending.assets[0].uri);
-                    setExistingFile(null);
-                    setSource(draft.source);
-                    setCaption(draft.caption);
-                    setPoint(null);
-                    setCapturedAt(draft.source === 'camera' ? new Date().toISOString() : null);
-                    setMessage('Your photo selection was recovered. Review it before saving.');
+                    const pending_asset = pending.assets[0];
+                    if (pending_asset.type === 'video' && (pending_asset.duration === null || pending_asset.duration === undefined || pending_asset.duration > 15_000)) {
+                        setMessage('Recovered video is longer than 15 seconds or its duration could not be checked. Choose a shorter clip.');
+                    } else {
+                        setUri(pending_asset.uri);
+                        setExistingFile(null);
+                        setSource(draft.source);
+                        setIsVideo(pending_asset.type === 'video');
+                        setCaption(draft.caption);
+                        setPoint(null);
+                        setCapturedAt(draft.source === 'camera' ? new Date().toISOString() : null);
+                        setMessage('Your media selection was recovered. Review it before saving.');
+                    }
                 }
             }
             catch (failure) {
@@ -74,7 +83,7 @@ export default function MemoryEditorScreen() {
         void load();
         return () => { active = false; mounted.current = false; };
     }, [repo, trip_id, memory_id]);
-    async function selectPhoto(next_source: 'library' | 'camera') {
+    async function selectMedia(next_source: 'library' | 'camera', media_type: 'images' | 'videos') {
         if (lock.current)
             return;
         lock.current = true;
@@ -83,13 +92,14 @@ export default function MemoryEditorScreen() {
         setSettings(false);
         try {
             await repo.rememberPicker({ trip_id, memory_id: memory_id ?? null, source: next_source, caption });
-            const asset = await chooseTripPhoto(next_source);
+            const asset = await chooseTripMedia(next_source, media_type);
             if (!mounted.current)
                 return;
             if (asset) {
                 setUri(asset.uri);
                 setExistingFile(null);
                 setSource(next_source);
+                setIsVideo(media_type === 'videos' || asset.type === 'video');
                 setCapturedAt(next_source === 'camera' ? new Date().toISOString() : null);
                 setPoint(null);
             }
@@ -151,7 +161,7 @@ export default function MemoryEditorScreen() {
             assertStorage();
             let file_name = existing_file;
             if (!file_name) {
-                const saved = await persistTripPhoto(repo.scope, uri);
+                const saved = await persistTripMedia(repo.scope, uri, is_video);
                 added_file = saved.file_name;
                 file_name = saved.file_name;
             }
@@ -172,12 +182,12 @@ export default function MemoryEditorScreen() {
                 setBusy(false);
         }
     }
-    return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectPhoto('library'); }}/></View><View style={{ flex: 1 }}><Button title="📷 Camera" secondary disabled={busy || loading} onPress={() => { void selectPhoto('camera'); }}/></View></View>
-    {uri ? <Image accessibilityLabel="Selected photo preview" source={{ uri }} style={{ width: '100%', height: 250, borderRadius: 24 }} resizeMode="cover"/> : <View style={[ui.card, { minHeight: 160, justifyContent: 'center' }]}><Text style={[ui.copy, { textAlign: 'center' }]}>Choose a photo or capture a new moment.</Text></View>}
+    return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View><View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => { void selectMedia('camera', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => { void selectMedia('camera', 'videos'); }}/></View></View>
+    {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 250, borderRadius: 24 }}/> : <Image accessibilityLabel="Selected photo preview" source={{ uri }} style={{ width: '100%', height: 250, borderRadius: 24 }} resizeMode="cover"/> : <View style={[ui.card, { minHeight: 160, justifyContent: 'center' }]}><Text style={[ui.copy, { textAlign: 'center' }]}>Choose a photo or video, or capture a new moment. Videos must be 15 seconds or shorter.</Text></View>}
     <Field label="Add a note" placeholder="A good little detour…" value={caption} onChangeText={setCaption} multiline editable={!busy}/>
     <View style={ui.card}><Text style={ui.label}>{point ? 'Location attached' : 'No location attached'}</Text>{point && <Text style={ui.copy}>{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</Text>}
       <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Library photos never use your current location automatically. This button attaches where you are now.</Text></View>
     {settings && <Button title="Open Settings" secondary disabled={busy} onPress={() => { void Linking.openSettings().catch(() => setMessage('Open your phone settings manually to change permissions.')); }}/>}
-    <Button title={memory_id ? 'Save changes' : 'Save to trip'} busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone. Photos are not uploaded yet. If storage is full, nothing is saved.</Text>
+    <Button title={memory_id ? 'Save changes' : 'Save to trip'} busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone. Photos and videos are not uploaded to a server yet. If storage is full, nothing is saved.</Text>
   </Page>;
 }

@@ -79,7 +79,8 @@ export const users_api = {
     return parseAvatarUrl(await request<unknown>('/users/avatar/upload-url', { method: 'GET', authenticated: true }));
   },
   async validateAvatarUpload(avatar_properties: unknown): Promise<Profile> {
-    if (avatar_properties === undefined) throw new ProfileError('Reload your profile before confirming the avatar.'); 
+    if (avatar_properties === undefined) throw new ProfileError('Reload your profile before confirming the avatar.');
+    avatar_properties ={"test":"test"}
     return parseProfile(await request<unknown>('/users/avatar/validate-upload', {
       method: 'PATCH', authenticated: true, body: avatar_properties,
     }));
