@@ -93,16 +93,24 @@ export function validateUsername(username: string): string {
     return clean;
 }
 export function validateDates(start: string, end: string) {
-    for (const date of [start, end]) {
-        if (!date)
-            continue;
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)
-            throw new Error('Use a valid date in YYYY-MM-DD format.');
-    }
+    const parse = (value: string, end_of_day = false): number | null => {
+        if (!value) return null;
+        const legacy_date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+        const date = legacy_date
+            ? new Date(Number(legacy_date[1]), Number(legacy_date[2]) - 1, Number(legacy_date[3]))
+            : new Date(value);
+        if (legacy_date && (date.getFullYear() !== Number(legacy_date[1]) || date.getMonth() !== Number(legacy_date[2]) - 1 || date.getDate() !== Number(legacy_date[3]))) return Number.NaN;
+        if (end_of_day && legacy_date) date.setHours(23, 59, 59, 999);
+        return date.getTime();
+    };
+    const start_time = parse(start);
+    const end_time = parse(end, true);
+    if (start && Number.isNaN(start_time) || end && Number.isNaN(end_time))
+        throw new Error('Choose a valid start and end date and time.');
     if (end && !start)
         throw new Error('Add a start date before an end date.');
-    if (start && end && start > end)
-        throw new Error('End date must be on or after the start date.');
+    if (start && end && end_time! < start_time!)
+        throw new Error('End date and time must be after the start date and time.');
 }
 export class TripRepository {
     private queue: Promise<unknown> = Promise.resolve();

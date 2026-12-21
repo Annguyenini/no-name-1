@@ -8,6 +8,7 @@ import { useProfile } from '@/profile/ProfileProvider';
 import { useLocalQuery } from '@/features/use-local-query';
 import { Button, Chip, Empty, Feedback, Page, ui } from '@/features/ui';
 import TripMap from './TripMap';
+import { formatTripDateTime } from './trip-date-time';
 export default function TripDetailScreen() {
     const { id } = useLocalSearchParams<{
         id: string;
@@ -29,7 +30,7 @@ export default function TripDetailScreen() {
     return <Page title={data.trip?.name ?? 'Your trip'} back><Feedback text={error || message}/>
     {!loading && !data.trip ? <Empty symbol="⌖" title="Trip not available" body="This trip may have been deleted or belongs to another account."/> : data.trip && <>
       <TripMap memories={data.memories} scope={repo.scope} onMemory={editMemory}/><Chip text="Only on this phone · not uploaded"/><Text style={ui.small}>Only you have access. {data.invites.length ? `${data.invites.length} invitation drafts have not been sent.` : 'No members have been invited.'}</Text>
-      {!!data.trip.start_date && <Text style={ui.copy}>{data.trip.start_date}{data.trip.end_date ? ` → ${data.trip.end_date}` : ''}</Text>}
+      {!!data.trip.start_date && <Text style={ui.copy}>{formatTripDateTime(data.trip.start_date)}{data.trip.end_date ? ` → ${formatTripDateTime(data.trip.end_date, true)}` : ''}</Text>}
       <Text style={ui.title}>Memories</Text>{data.memories.length === 0 && <Empty symbol="📷" title="Keep your first moment" body="Choose a photo from your library or take a new one. Add a location if you want it on the map."/>}
       {data.memories.map(memory => {
                 const uri = mediaUri(repo.scope, memory.file_name);

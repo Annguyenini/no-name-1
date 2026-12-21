@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import * as Location from 'expo-location';
-import Mapbox, { Camera, CircleLayer, FillExtrusionLayer, LineLayer, MapView, MarkerView, RasterDemSource, ShapeSource, Terrain } from '@rnmapbox/maps';
+import Mapbox, { Camera, CircleLayer, LineLayer, MapView, MarkerView, RasterDemSource, ShapeSource, Terrain } from '@rnmapbox/maps';
 import { Avatar } from '@/components/ui/Avatar';
-import { mapbox_public_token, terrain_source_url } from './map.config';
-import { street_style } from './street-style';
+import { map_style_url, mapbox_public_token, terrain_source_url } from './map.config';
 import { demo_route, routePosition } from './demo-route';
 import type { MapViewportProps } from './map.types';
 
@@ -69,7 +68,7 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
     if (!demo_active) return;
     camera.current?.setCamera({ centerCoordinate: routePosition(demo_progress!), zoomLevel: 14.5, pitch, animationDuration: 180 });
   }, [demo_active, demo_progress, pitch]);
-  return <MapView style={StyleSheet.absoluteFill} styleJSON={street_style} surfaceView={false}
+  return <MapView style={StyleSheet.absoluteFill} styleURL={map_style_url} surfaceView={false}
     scrollEnabled zoomEnabled rotateEnabled pitchEnabled={three_d_enabled} logoEnabled attributionEnabled scaleBarEnabled={false}
     attributionPosition={{ bottom: 122, left: 12 }} logoPosition={{ bottom: 122, left: 42 }}
     onMapLoadingError={onError} onDidFinishLoadingStyle={onReady}>
@@ -78,10 +77,6 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
       <RasterDemSource id="terrain-dem" url={terrain_source_url} tileSize={512} maxZoomLevel={14}>
         <Terrain sourceID="terrain-dem" style={{ exaggeration: 1 }} />
       </RasterDemSource>
-      <FillExtrusionLayer id="pastel-buildings-3d" sourceID="streets" sourceLayerID="building" minZoomLevel={14} maxZoomLevel={24}
-        belowLayerID="road-names" style={{ fillExtrusionColor: '#ead6b7', fillExtrusionOpacity: 0.9,
-          fillExtrusionHeight: ['coalesce', ['get', 'height'], 0],
-          fillExtrusionBase: ['coalesce', ['get', 'min_height'], 0] }} />
     </>}
     {coordinate && !demo_active && <MarkerView coordinate={coordinate} allowOverlap anchor={{ x: 0.5, y: 0.75 }}>
       <Pressable accessibilityRole="button" accessibilityLabel="Open your profile" onPress={onProfile} style={styles.pin}>
