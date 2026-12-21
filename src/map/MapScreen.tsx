@@ -24,6 +24,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
   const [speed, setSpeed] = useState(1);
   const [timeline_width, setTimelineWidth] = useState(1);
   const [active_list_open, setActiveListOpen] = useState(false);
+  const [active_panel_visible, setActivePanelVisible] = useState(true);
   useEffect(() => {
     if (!demo || !playing) return;
     const timer = setInterval(() => setProgress(value => Math.min(1, value + speed / 150)), 200);
@@ -60,7 +61,10 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
         <Text style={styles.location_icon}>➤</Text>
       </Pressable>}
     </View>}
-    <View style={[styles.bottom, styles.shadow, active_list_open && styles.bottom_open, { bottom: insets.bottom + 16 }]}>
+    {!active_panel_visible && !demo && <Pressable accessibilityRole="button" accessibilityLabel={`Show active trips, ${active_trips.length} total`} accessibilityState={{ expanded: false }} onPress={() => setActivePanelVisible(true)} style={({ pressed }) => [styles.show_trips, styles.shadow, { bottom: insets.bottom + 16, opacity: pressed ? 0.78 : 1 }]}>
+      <View style={styles.active_dot}/><Text style={styles.compact_toggle_title}>Trips ({active_trips.length})</Text><Text style={styles.compact_toggle_chevron}>⌃</Text>
+    </Pressable>}
+    {active_panel_visible && <View style={[styles.bottom, styles.shadow, active_list_open && styles.bottom_open, { bottom: insets.bottom + 16 }]}>
 
       {demo ? <>
         <View style={styles.row}><View><Text style={styles.title}>A little adventure</Text><Text style={styles.copy}>Demo route · not a recorded trip</Text></View>
@@ -76,10 +80,15 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
           <Pressable accessibilityRole="button" accessibilityLabel={`Replay speed ${speed} times`} onPress={() => setSpeed(value => value === 4 ? 1 : value * 2)} style={styles.close}><Text style={styles.label}>{speed}×</Text></Pressable>
         </View>
       </> : <>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: active_list_open }} accessibilityLabel={`${active_list_open ? 'Collapse' : 'Expand'} active trips, ${active_trips.length} total`} onPress={() => setActiveListOpen(value => !value)} style={styles.sheet_heading}>
+        <View style={styles.sheet_heading}>
           <View style={styles.sheet_handle}/>
-          <View style={[styles.row, { justifyContent: 'space-between' }]}><Text style={styles.sheet_title}>Active trips ({active_trips.length})</Text><Text style={styles.sheet_chevron}>{active_list_open ? '⌄' : '⌃'}</Text></View>
-        </Pressable>
+          <View style={[styles.row, { justifyContent: 'space-between' }]}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: active_list_open }} accessibilityLabel={`${active_list_open ? 'Collapse' : 'Expand'} active trips, ${active_trips.length} total`} onPress={() => setActiveListOpen(value => !value)} style={styles.heading_expand}>
+              <Text style={styles.sheet_title}>Active trips ({active_trips.length})</Text><Text style={styles.sheet_chevron}>{active_list_open ? '⌄' : '⌃'}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Hide active trips panel" accessibilityState={{ expanded: true }} onPress={() => setActivePanelVisible(false)} style={styles.hide_panel}><Text style={styles.hide_panel_text}>Hide</Text></Pressable>
+          </View>
+        </View>
         {active_trips.length === 0 ? <Text style={styles.copy}>Trips that are underway will show here.</Text> : active_list_open ?
           <ScrollView style={styles.active_list} contentContainerStyle={{ gap: 8 }}>
             {active_trips.map(trip => <Pressable key={trip.id} accessibilityRole="button" accessibilityLabel={`Open active trip ${trip.name}`} onPress={() => onOpenTrip?.(trip.id)} style={({ pressed }) => [styles.trip_item, { opacity: pressed ? 0.75 : 1 }]}>
@@ -91,7 +100,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
         {active_list_open && <Pressable accessibilityRole="button" accessibilityLabel="Try sample replay" onPress={() => { setProgress(0); setDemo(true); setPlaying(false); }} style={{ minHeight: 34, justifyContent: 'center' }}><Text style={styles.copy}>Try a sample replay ↗</Text></Pressable>}
         {active_list_open && !!(location_message || notice) && <Text accessibilityLiveRegion="polite" style={[styles.copy, { marginTop: 2 }]}>{location_message || notice}</Text>}
       </>}
-    </View>
+    </View>}
   </View>;
 }
 const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#fff1db' },
@@ -108,27 +117,33 @@ const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#fff1db'
   notification_dot: { position: 'absolute', top: 7, right: 7, width: 10, height: 10, borderRadius: 5, borderWidth: 1, borderColor: '#fffdf9', backgroundColor: '#ef6c76' },
   shadow: { boxShadow: '0px 5px 18px rgba(59,39,72,0.14)' }, title: { fontFamily: 'Nunito', fontSize: 24, fontWeight: '900', color: '#211644' },
   copy: { fontFamily: 'Nunito', fontSize: 12, color: '#75658d', lineHeight: 18 }, label: { fontFamily: 'Nunito', fontSize: 15, fontWeight: '900', color: '#211644' },
-  bottom: { position: 'absolute', left: 16, right: 16, padding: 12, borderRadius: 26, backgroundColor: '#fffdf9' }, row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  bottom: { position: 'absolute', left: 20, right: 20, padding: 8, borderRadius: 20, backgroundColor: '#fffdf9' }, row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   bottom_open: { maxHeight: '58%', paddingTop: 10 },
-  sheet_heading: { minHeight: 32, justifyContent: 'center', gap: 4 },
+  sheet_heading: { minHeight: 27, justifyContent: 'center', gap: 2 },
+  heading_expand: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  hide_panel: { minHeight: 30, paddingHorizontal: 9, borderRadius: 15, backgroundColor: '#f3f1ea', alignItems: 'center', justifyContent: 'center' },
+  hide_panel_text: { fontFamily: 'Nunito', fontSize: 11, fontWeight: '800', color: '#75658d' },
+  show_trips: { position: 'absolute', left: 20, minHeight: 40, paddingHorizontal: 12, borderRadius: 20, backgroundColor: '#fffdf9ed', borderWidth: 1, borderColor: '#ffffff', flexDirection: 'row', alignItems: 'center', gap: 8 },
+  compact_toggle_title: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '900', color: '#211644' },
+  compact_toggle_chevron: { fontFamily: 'Nunito', fontSize: 15, fontWeight: '900', color: '#75658d' },
   sheet_handle: { width: 34, height: 4, borderRadius: 2, backgroundColor: '#d7d1c5', alignSelf: 'center' },
   sheet_title: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '900', color: '#211644', textTransform: 'lowercase' },
   sheet_chevron: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#75658d' },
   active_list: { maxHeight: '78%' },
   trip_item: { minHeight: 76, padding: 12, borderRadius: 17, borderWidth: 1, borderColor: '#ded8ca', backgroundColor: '#f8f7f1', flexDirection: 'row', alignItems: 'center', gap: 9 },
-  collapsed_trip: { minHeight: 54, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 15, borderWidth: 1, borderColor: '#ded8ca', backgroundColor: '#f8f7f1', flexDirection: 'row', alignItems: 'center', gap: 8 },
+  collapsed_trip: { minHeight: 44, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 13, borderWidth: 1, borderColor: '#ded8ca', backgroundColor: '#f8f7f1', flexDirection: 'row', alignItems: 'center', gap: 7 },
   active_dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#72b96a' },
   trip_name: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#211644' },
-  collapsed_trip_name: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '900', color: '#211644' },
+  collapsed_trip_name: { fontFamily: 'Nunito', fontSize: 14, fontWeight: '900', color: '#211644' },
   collapsed_trip_copy: { fontFamily: 'Nunito', fontSize: 11, lineHeight: 15, color: '#75658d' },
   trip_action: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '900', color: '#211644' },
   secondary: { minHeight: 48, backgroundColor: '#dfd2ff', borderRadius: 24, padding: 14 },
   map_tools: { position: 'absolute', right: 22, gap: 12, alignItems: 'center' },
-  map_tool: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#fffdf9ed', borderWidth: 1, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  map_tool: { width: 40, height: 40, borderRadius: 29, backgroundColor: '#fffdf9ed', borderWidth: 1, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
   map_tool_active: { backgroundColor: '#e9e6ff' },
-  map_tool_text: { fontFamily: 'Nunito', fontSize: 17, fontWeight: '800', color: '#3f4654' },
+  map_tool_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#3f4654' },
   map_tool_text_active: { color: '#7567c8' },
-  location_icon: { fontFamily: 'Nunito', fontSize: 26, color: '#3f4654', transform: [{ rotate: '-45deg' }] },
+  location_icon: { fontFamily: 'Nunito', fontSize: 13, color: '#3f4654', transform: [{ rotate: '-45deg' }] },
   map_status: { position: 'absolute', top: '42%', left: 36, right: 36, padding: 20, borderRadius: 24, backgroundColor: '#fffdf9ed', alignItems: 'center', gap: 12 },
   play: { width: 55, height: 55, borderRadius: 28, backgroundColor: '#ffe36b', alignItems: 'center', justifyContent: 'center' },
   close: { minWidth: 48, minHeight: 48, padding: 10, borderRadius: 24, backgroundColor: '#dfd2ff', alignItems: 'center', justifyContent: 'center' },
