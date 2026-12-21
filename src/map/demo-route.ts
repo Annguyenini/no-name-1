@@ -1,12 +1,48 @@
+import { computeCameraPose, interpolateRoute } from './camera-engine';
+import type { CameraPose, Coordinate, FocusTarget } from './camera-engine';
+
 // Synthetic preview only. Never represented as the user's recorded trip or GPS history.
-export const demo_route: [number, number][] = [
-  [-122.475, 37.801], [-122.474, 37.803], [-122.471, 37.804],
-  [-122.470, 37.806], [-122.468, 37.807], [-122.466, 37.808],
+export const demo_route: Coordinate[] = [
+  [-122.478, 37.798], [-122.476, 37.800], [-122.474, 37.802], [-122.471, 37.803],
+  [-122.469, 37.805], [-122.467, 37.807], [-122.464, 37.808], [-122.461, 37.810],
+  [-122.458, 37.811], [-122.455, 37.812], [-122.452, 37.814], [-122.449, 37.815],
 ];
-export function routePosition(progress: number): [number, number] {
-  const index = Math.min(1, Math.max(0, progress)) * (demo_route.length - 1);
-  const start = Math.min(demo_route.length - 2, Math.floor(index));
-  const fraction = index - start;
-  return [demo_route[start][0] + (demo_route[start + 1][0] - demo_route[start][0]) * fraction,
-    demo_route[start][1] + (demo_route[start + 1][1] - demo_route[start][1]) * fraction];
+
+export const demo_route_geojson: GeoJSON.Feature<GeoJSON.LineString> = {
+  type: 'Feature',
+  properties: {},
+  geometry: { type: 'LineString', coordinates: demo_route },
+};
+
+export type DemoCardImageKey = 'demo-card-1' | 'demo-card-2' | 'demo-card-3';
+
+export interface DemoPhotoCard extends FocusTarget {
+  image_key: DemoCardImageKey;
+}
+
+export function routePosition(progress: number): Coordinate {
+  return interpolateRoute(demo_route, progress);
+}
+
+// Photo cards sit directly ON the road along `demo_route`.
+export const demo_cards: DemoPhotoCard[] = [
+  { id: 'card-1', coordinate: routePosition(0.16), focus_radius_meters: 120, image_key: 'demo-card-1' },
+  { id: 'card-2', coordinate: routePosition(0.34), focus_radius_meters: 120, image_key: 'demo-card-2' },
+  { id: 'card-3', coordinate: routePosition(0.52), focus_radius_meters: 120, image_key: 'demo-card-3' },
+  { id: 'card-4', coordinate: routePosition(0.70), focus_radius_meters: 120, image_key: 'demo-card-1' },
+  { id: 'card-5', coordinate: routePosition(0.88), focus_radius_meters: 120, image_key: 'demo-card-2' },
+];
+
+export const demo_cards_geojson: GeoJSON.FeatureCollection<GeoJSON.Point> = {
+  type: 'FeatureCollection',
+  features: demo_cards.map(card => ({
+    type: 'Feature',
+    id: card.id,
+    properties: { id: card.id, image_key: card.image_key },
+    geometry: { type: 'Point', coordinates: card.coordinate },
+  })),
+};
+
+export function cinematicCamera(progress: number): CameraPose {
+  return computeCameraPose(demo_route, demo_cards, progress);
 }

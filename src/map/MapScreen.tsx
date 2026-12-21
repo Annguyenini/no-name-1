@@ -18,6 +18,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
   const [three_d_enabled, setThreeDEnabled] = useState(false);
   const [location_message, setLocationMessage] = useState('Finding your location…');
   const [demo, setDemo] = useState(false);
+  const [cinematic, setCinematic] = useState(true);
   const [progress, setProgress] = useState(0);
   const [play_requested, setPlaying] = useState(false);
   const playing = play_requested && progress < 1;
@@ -34,7 +35,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
   return <View style={styles.screen}>
     {!unavailable && <MapViewport key={map_key} onReady={() => { setReady(true); setMapError(false); }} onError={() => setMapError(true)}
       three_d_enabled={three_d_enabled} recenter_key={recenter_key} avatar_uri={avatar_uri} name={profile?.display_name || profile?.username} onProfile={onProfile}
-      onLocationStatus={setLocationMessage} demo_progress={demo ? progress : null} />}
+      onLocationStatus={setLocationMessage} demo_progress={demo ? progress : null} cinematic={demo && cinematic} />}
     <View pointerEvents="box-none" style={[styles.header, { top: insets.top + 14, right: __DEV__ ? 82 : 20 }]}>
       <Text accessibilityRole="header" style={styles.brand}>No Name<Text style={styles.brand_mark}> ✳</Text></Text>
       <View style={styles.header_actions}>
@@ -67,8 +68,9 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     {active_panel_visible && <View style={[styles.bottom, styles.shadow, active_list_open && styles.bottom_open, { bottom: insets.bottom + 16 }]}>
 
       {demo ? <>
-        <View style={styles.row}><View><Text style={styles.title}>A little adventure</Text><Text style={styles.copy}>Demo route · not a recorded trip</Text></View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Close replay" onPress={() => { setDemo(false); setPlaying(false); setRecenterKey(value => value + 1); }} style={styles.close}><Text style={styles.label}>✕</Text></Pressable></View>
+        <View style={styles.row}><View style={{ flex: 1 }}><Text style={styles.title}>A little adventure</Text><Text style={styles.copy}>Demo route · not a recorded trip</Text></View>
+          <Pressable accessibilityRole="switch" accessibilityLabel="Cinematic camera" accessibilityState={{ checked: cinematic }} onPress={() => setCinematic(value => !value)} style={[styles.close, cinematic && styles.map_tool_active]}><Text style={[styles.label, cinematic && styles.map_tool_text_active]}>3D</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close replay" onPress={() => { setDemo(false); setPlaying(false); setActiveListOpen(false); setRecenterKey(value => value + 1); }} style={styles.close}><Text style={styles.label}>✕</Text></Pressable></View>
         <View style={[styles.row, { marginTop: 18, gap: 12 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel={playing ? 'Pause replay' : 'Play replay'} onPress={() => { if (progress >= 1) setProgress(0); setPlaying(value => !value); }} style={styles.play}><Text style={{ fontSize: 22, color: '#211644' }}>{playing ? 'Ⅱ' : '▶'}</Text></Pressable>
           <View style={{ flex: 1 }}><View style={styles.row}><Text style={styles.copy}>{Math.round(progress * 30)}s</Text><Text style={styles.copy}>30s</Text></View>
