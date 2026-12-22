@@ -8,9 +8,9 @@ import { cinematicCamera, demo_cards_geojson, demo_route_geojson, routePosition 
 import type { MapViewportProps } from './map.types';
 
 const demo_card_images = {
-  'demo-card-1': require('../../assets/images/onboarding-globe.png'),
-  'demo-card-2': require('../../assets/images/android-icon-foreground.png'),
-  'demo-card-3': require('../../assets/images/tutorial-web.png'),
+  'demo-card-1': require('../../assets/test-images/1.jpg'),
+  'demo-card-2': require('../../assets/test-images/2.jpg'),
+  'demo-card-3': require('../../assets/test-images/1.jpg'),
 };
 
 if (mapbox_public_token) Mapbox.setAccessToken(mapbox_public_token);
@@ -117,7 +117,7 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
             iconIgnorePlacement: true,
             iconPitchAlignment: 'viewport',
             iconAnchor: 'bottom',
-            iconOffset: [0, -80],
+            iconOffset: [10, 80],
             iconSize: ['interpolate', ['linear'], ['zoom'], 15, 0.18, 16.5, 0.28, 18, 0.42],
           }} />
       </ShapeSource>}

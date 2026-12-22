@@ -4,6 +4,7 @@ import { useFonts } from 'expo-font';
 import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuthSession } from '@/backend/AuthProvider';
+import { PowerSyncProvider } from '@/powersync/PowerSyncProvider';
 
 
 
@@ -19,7 +20,9 @@ export default function TabLayout() {
     <ThemeProvider value={{ ...DefaultTheme, colors: { ...DefaultTheme.colors, background: '#c9edff', primary: '#3155ef' } }}>
       <StatusBar style="dark" />
       <AuthProvider>
-        <AuthenticatedRouter />
+        <PowerSyncProvider>
+          <AuthenticatedRouter />
+        </PowerSyncProvider>
       </AuthProvider>
 
     </ThemeProvider>

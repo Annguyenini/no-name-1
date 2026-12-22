@@ -203,7 +203,7 @@ export function refreshSession(
           { method: 'GET' },
           current_refresh_token,
         );
-
+        console.log("re",response)
         if (response.status === 401) {
           throw new ApiError(
             401,

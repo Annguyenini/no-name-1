@@ -4,6 +4,11 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useLocalData } from '@/local/LocalDataProvider';
 import { assertStorage, saveErrorMessage } from '@/local/media';
+import {
+  createPowerSyncTrip,
+  getPowerSyncTrip,
+  updatePowerSyncTrip,
+} from '@/powersync/trips';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
 import { TripDateTimeField } from './TripDateTimeField';
 import { parseTripDateTime } from './trip-date-time';
@@ -21,20 +26,20 @@ export default function TripFormScreen() {
     const [loading, setLoading] = useState(!!id);
     const lock = useRef(false);
     useEffect(() => { let active = true; if (!id)
-        return; repo.getTrip(id).then(trip => { if (!active)
+        return; getPowerSyncTrip(id).then(trip => { if (!active)
         return; if (!trip)
         throw new Error('This trip is no longer available.'); setName(trip.name); setStartDate(parseTripDateTime(trip.start_date)); setEndDate(parseTripDateTime(trip.end_date, true)); }).catch(() => { if (active)
         setError('Unable to open this trip.'); }).finally(() => { if (active)
-        setLoading(false); }); return () => { active = false; }; }, [id, repo]);
+        setLoading(false); }); return () => { active = false; }; }, [id]);
     async function save() { if (lock.current)
         return; lock.current = true; setBusy(true); setError(''); try {
         assertStorage();
         const start_value = start_date?.toISOString() ?? '';
         const end_value = end_date?.toISOString() ?? '';
         if (id)
-            await repo.updateTrip(id, name, start_value, end_value);
+            await updatePowerSyncTrip({ id, name, start_date: start_value, end_date: end_value });
         else
-            await repo.createTrip({ id: new_id, name, start_date: start_value, end_date: end_value, invitees: [] });
+            await createPowerSyncTrip({ id: new_id, owner_id: repo.user_id, name, start_date: start_value, end_date: end_value });
         if (id)
             router.back();
         else

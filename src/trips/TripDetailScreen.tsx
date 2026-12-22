@@ -1,13 +1,19 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Alert, Image, Pressable, Text, View } from 'react-native';
+import { useQuery } from '@powersync/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useLocalData } from '@/local/LocalDataProvider';
 import type { TripRepository } from '@/local/repository';
 import { isVideoFile, mediaUri, saveErrorMessage } from '@/local/media';
 import TripVideo from '@/local/TripVideo';
+import {
+  deletePowerSyncTrip,
+  mapPowerSyncTrip,
+  type PowerSyncTripRow,
+} from '@/powersync/trips';
 import { useProfile } from '@/profile/ProfileProvider';
 import { useLocalQuery } from '@/features/use-local-query';
-import { Button, Chip, Empty, Feedback, Page, ui } from '@/features/ui';
+import { Button, Empty, Feedback, Page, ui } from '@/features/ui';
 import TripMap from './TripMap';
 import { formatTripDateTime } from './trip-date-time';
 export default function TripDetailScreen() {
@@ -17,11 +23,19 @@ export default function TripDetailScreen() {
     const repo = useLocalData();
     const { profile } = useProfile();
     const [message, setMessage] = useState('');
-    const query = useCallback(async (r: TripRepository) => ({ trip: await r.getTrip(id), memories: await r.listMemories(id), invites: await r.listInvites(id) }), [id]);
-    const { value: data, loading, error } = useLocalQuery(query, { trip: null, memories: [], invites: [] } as Awaited<ReturnType<typeof query>>);
+    const { data: trip_rows, isLoading: trip_loading, error: trip_error } = useQuery<PowerSyncTripRow>(
+      'SELECT id, image_cover_key, created_time, ended_time, trip_name, privacy FROM trip WHERE id = ?',
+      [id],
+    );
+    const trip = useMemo(() => (trip_rows[0] ? mapPowerSyncTrip(trip_rows[0]) : null), [trip_rows]);
+    const query = useCallback(async (r: TripRepository) => ({ memories: await r.listMemories(id), invites: await r.listInvites(id) }), [id]);
+    const { value: local_data, loading: local_loading, error: local_error } = useLocalQuery(query, { memories: [], invites: [] } as Awaited<ReturnType<typeof query>>);
+    const data = { trip, memories: local_data.memories, invites: local_data.invites };
+    const loading = trip_loading || local_loading;
+    const error = trip_error ? trip_error.message : local_error;
     const editMemory = (memory_id: string) => router.push({ pathname: '/(main)/memory', params: { trip_id: id, memory_id } });
     async function removeTrip() { try {
-        await repo.deleteTrip(id);
+        await deletePowerSyncTrip(id);
         router.replace('/(main)/(tabs)/trips');
     }
     catch (failure) {
@@ -30,7 +44,7 @@ export default function TripDetailScreen() {
     function memoryMenu(memory_id: string) { Alert.alert('Your memory', 'Choose an action.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Edit memory', onPress: () => editMemory(memory_id) }, { text: 'Delete memory', style: 'destructive', onPress: () => Alert.alert('Delete this memory?', 'It will be removed from this trip on your phone.', [{ text: 'Keep', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void repo.deleteMemory(memory_id).catch(failure => setMessage(saveErrorMessage(failure))); } }]) }]); }
     return <Page title={data.trip?.name ?? 'Your trip'} back><Feedback text={error || message}/>
     {!loading && !data.trip ? <Empty symbol="⌖" title="Trip not available" body="This trip may have been deleted or belongs to another account."/> : data.trip && <>
-      <TripMap memories={data.memories} scope={repo.scope} onMemory={editMemory}/><Chip text="Only on this phone · not uploaded"/><Text style={ui.small}>Only you have access. {data.invites.length ? `${data.invites.length} invitation drafts have not been sent.` : 'No members have been invited.'}</Text>
+      <TripMap memories={data.memories} scope={repo.scope} onMemory={editMemory}/><Text style={ui.small}>Only you have access. {data.invites.length ? `${data.invites.length} invitation drafts have not been sent.` : 'No members have been invited.'}</Text>
       {!!data.trip.start_date && <Text style={ui.copy}>{formatTripDateTime(data.trip.start_date)}{data.trip.end_date ? ` → ${formatTripDateTime(data.trip.end_date, true)}` : ''}</Text>}
       <Text style={ui.title}>Memories</Text>{data.memories.length === 0 && <Empty symbol="📷" title="Keep your first moment" body="Choose a photo from your library or take a new one. Add a location if you want it on the map."/>}
       {data.memories.map(memory => {

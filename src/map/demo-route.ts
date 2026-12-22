@@ -3,9 +3,18 @@ import type { CameraPose, Coordinate, FocusTarget } from './camera-engine';
 
 // Synthetic preview only. Never represented as the user's recorded trip or GPS history.
 export const demo_route: Coordinate[] = [
-  [-122.478, 37.798], [-122.476, 37.800], [-122.474, 37.802], [-122.471, 37.803],
-  [-122.469, 37.805], [-122.467, 37.807], [-122.464, 37.808], [-122.461, 37.810],
-  [-122.458, 37.811], [-122.455, 37.812], [-122.452, 37.814], [-122.449, 37.815],
+  [-122.485, 37.795],
+  [-122.482, 37.797],
+  [-122.479, 37.799],
+  [-122.476, 37.801],
+  [-122.473, 37.803],
+  [-122.470, 37.805],
+  [-122.467, 37.807],
+  [-122.464, 37.809],
+  [-122.461, 37.811],
+  [-122.458, 37.813],
+  [-122.455, 37.815],
+  [-122.452, 37.817]
 ];
 
 export const demo_route_geojson: GeoJSON.Feature<GeoJSON.LineString> = {
@@ -26,11 +35,11 @@ export function routePosition(progress: number): Coordinate {
 
 // Photo cards sit directly ON the road along `demo_route`.
 export const demo_cards: DemoPhotoCard[] = [
-  { id: 'card-1', coordinate: routePosition(0.16), focus_radius_meters: 120, image_key: 'demo-card-1' },
-  { id: 'card-2', coordinate: routePosition(0.34), focus_radius_meters: 120, image_key: 'demo-card-2' },
-  { id: 'card-3', coordinate: routePosition(0.52), focus_radius_meters: 120, image_key: 'demo-card-3' },
-  { id: 'card-4', coordinate: routePosition(0.70), focus_radius_meters: 120, image_key: 'demo-card-1' },
-  { id: 'card-5', coordinate: routePosition(0.88), focus_radius_meters: 120, image_key: 'demo-card-2' },
+  { id: 'card-1', coordinate: routePosition(0.16), focus_radius_meters: 320, image_key: 'demo-card-1' },
+  { id: 'card-2', coordinate: routePosition(0.34), focus_radius_meters: 320, image_key: 'demo-card-2' },
+  { id: 'card-3', coordinate: routePosition(0.52), focus_radius_meters: 320, image_key: 'demo-card-3' },
+  { id: 'card-4', coordinate: routePosition(0.70), focus_radius_meters: 320, image_key: 'demo-card-1' },
+  { id: 'card-5', coordinate: routePosition(0.88), focus_radius_meters: 320, image_key: 'demo-card-2' },
 ];
 
 export const demo_cards_geojson: GeoJSON.FeatureCollection<GeoJSON.Point> = {
