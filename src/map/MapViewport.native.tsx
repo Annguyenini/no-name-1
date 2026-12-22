@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { AppState, Linking, StyleSheet } from 'react-native';
 import * as Location from 'expo-location';
-import Mapbox, { Camera, CircleLayer, Images, LineLayer, MapView, MarkerView, RasterDemSource, ShapeSource, SymbolLayer, Terrain } from '@rnmapbox/maps';
-import { Avatar } from '@/components/ui/Avatar';
+import Mapbox, { Camera, CircleLayer, Images, LineLayer, LocationPuck, MapView, RasterDemSource, ShapeSource, SymbolLayer, Terrain, UserTrackingMode } from '@rnmapbox/maps';
 import { map_style_url, mapbox_public_token, terrain_source_url } from './map.config';
 import { cinematicCamera, demo_cards_geojson, demo_route_geojson, routePosition } from './demo-route';
 import type { MapViewportProps } from './map.types';
@@ -14,60 +13,59 @@ const demo_card_images = {
 };
 
 if (mapbox_public_token) Mapbox.setAccessToken(mapbox_public_token);
-export default function MapViewport({ onError, onReady, three_d_enabled = false, recenter_key, avatar_uri, name, demo_progress, cinematic = false, onProfile, onLocationStatus }: MapViewportProps) {
+export default function MapViewport({ onError, onReady, three_d_enabled = false, recenter_key, demo_progress, cinematic = false, onLocationStatus }: MapViewportProps) {
   const camera = useRef<Camera>(null);
-  const [coordinate, setCoordinate] = useState<[number, number] | null>(null);
-  const last_coordinate = useRef<[number, number] | null>(null);
+  const [location_enabled, setLocationEnabled] = useState(false);
+  const [follow_user, setFollowUser] = useState(false);
+  const location_enabled_ref = useRef(false);
   const demo_active = demo_progress !== null && demo_progress !== undefined;
   const location_callback = useRef(onLocationStatus);
   const pitch = three_d_enabled ? 55 : 0;
-  const current_pitch = useRef(pitch);
   useEffect(() => {
-    current_pitch.current = pitch;
     // Change perspective without moving away from the area the user is exploring.
     camera.current?.setCamera({ pitch, animationDuration: 650 });
   }, [pitch]);
   useEffect(() => { location_callback.current = onLocationStatus; }, [onLocationStatus]);
   useEffect(() => {
     let active = true;
-    let watch: Location.LocationSubscription | null = null;
-    let generation = 0;
-    async function startLocation() {
-      const attempt = ++generation;
-      watch?.remove(); watch = null;
+    async function checkLocationPermission() {
       try {
         const permission = await Location.requestForegroundPermissionsAsync();
-        if (!active || attempt !== generation) return;
-        if (!permission.granted) { location_callback.current?.('Location is off. Enable it in Settings to find yourself.'); return; }
-        if (!(await Location.hasServicesEnabledAsync())) { location_callback.current?.('Turn on device location, then return to the app.'); return; }
-        location_callback.current?.('Finding your location…');
-        const subscription = await Location.watchPositionAsync({ accuracy: Location.Accuracy.Balanced, distanceInterval: 5, timeInterval: 5000 }, value => {
-          if (!active || attempt !== generation) return;
-          const point: [number, number] = [value.coords.longitude, value.coords.latitude];
-          last_coordinate.current = point;
-          setCoordinate(point);
-          location_callback.current?.('');
-        });
-        if (!active || attempt !== generation) subscription.remove(); else watch = subscription;
-      } catch { if (active) location_callback.current?.('Location is unavailable. Check device settings and try again.'); }
+        if (!active) return;
+        if (!permission.granted) {
+          location_enabled_ref.current = false;
+          setLocationEnabled(false);
+          setFollowUser(false);
+          location_callback.current?.('Location is off. Enable it in Settings to find yourself.');
+          return;
+        }
+        if (!(await Location.hasServicesEnabledAsync())) {
+          if (!active) return;
+          location_enabled_ref.current = false;
+          setLocationEnabled(false);
+          setFollowUser(false);
+          location_callback.current?.('Turn on device location, then return to the app.');
+          return;
+        }
+        if (!active) return;
+        const was_enabled = location_enabled_ref.current;
+        location_enabled_ref.current = true;
+        setLocationEnabled(true);
+        if (!was_enabled) setFollowUser(true);
+        location_callback.current?.('');
+      } catch {
+        if (active) location_callback.current?.('Location is unavailable. Check device settings and try again.');
+      }
     }
-    void startLocation();
+    void checkLocationPermission();
     const app_listener = AppState.addEventListener('change', state => {
-      if (state === 'active') void startLocation();
-      else { generation++; watch?.remove(); watch = null; }
+      if (state === 'active') void checkLocationPermission();
     });
-    return () => { active = false; generation++; watch?.remove(); app_listener.remove(); };
+    return () => { active = false; app_listener.remove(); };
   }, []);
-  const centered = useRef(false);
-  useEffect(() => {
-    if (coordinate && !centered.current && !demo_active) {
-      camera.current?.setCamera({ centerCoordinate: coordinate, zoomLevel: 15, pitch, animationDuration: 900 });
-      centered.current = true;
-    }
-  }, [coordinate, demo_active, pitch]);
   useEffect(() => {
     if (!recenter_key) return;
-    if (last_coordinate.current) camera.current?.setCamera({ centerCoordinate: last_coordinate.current, zoomLevel: 15, pitch: current_pitch.current, heading: 0, animationDuration: 800 });
+    if (location_enabled_ref.current) setFollowUser(true);
     else { location_callback.current?.('Enable location in Settings, then return to the map.'); void Linking.openSettings().catch(() => undefined); }
   }, [recenter_key]);
   const cinematic_pose = demo_active && cinematic ? cinematicCamera(demo_progress!) : null;
@@ -93,15 +91,23 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
     scrollEnabled zoomEnabled rotateEnabled pitchEnabled={three_d_enabled} logoEnabled attributionEnabled scaleBarEnabled={false}
     attributionPosition={{ bottom: 122, left: 12 }} logoPosition={{ bottom: 122, left: 42 }}
     onMapLoadingError={onError} onDidFinishLoadingStyle={onReady}>
-    <Camera ref={camera} defaultSettings={{ centerCoordinate: [0, 20], zoomLevel: 1.5, pitch }} />
+    <Camera
+      ref={camera}
+      defaultSettings={{ centerCoordinate: [0, 20], zoomLevel: 1.5, pitch }}
+      followUserLocation={location_enabled && !demo_active && follow_user}
+      followUserMode={UserTrackingMode.Follow}
+      followZoomLevel={15}
+      followPitch={pitch}
+      onUserTrackingModeChange={event => {
+        if (!event.nativeEvent.payload.followUserLocation) setFollowUser(false);
+      }}
+    />
     <RasterDemSource id="terrain-dem" url={terrain_source_url} tileSize={512} maxZoomLevel={14}>
       <Terrain sourceID="terrain-dem" style={{ exaggeration: terrain_active ? 1 : 0 }} />
     </RasterDemSource>
-    {coordinate && !demo_active && <MarkerView coordinate={coordinate} allowOverlap anchor={{ x: 0.5, y: 0.75 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Open your profile" onPress={onProfile} style={styles.pin}>
-        <View style={styles.halo}><Avatar uri={avatar_uri} name={name} size={66} /><View style={styles.dot} /></View>
-      </Pressable>
-    </MarkerView>}
+    {location_enabled && !demo_active && (
+      <LocationPuck puckBearingEnabled puckBearing="heading" pulsing="default" visible />
+    )}
     {demo_active && <>
       <Images images={demo_card_images} />
       <ShapeSource id="sample-route" shape={demo_route_geojson}>
@@ -127,6 +133,3 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
     </>}
   </MapView>;
 }
-const styles = StyleSheet.create({ pin: { width: 108, height: 108, alignItems: 'center', justifyContent: 'center' },
-  halo: { width: 104, height: 104, borderRadius: 52, backgroundColor: '#9c90ff40', alignItems: 'center', justifyContent: 'center' },
-  dot: { width: 17, height: 17, borderRadius: 9, backgroundColor: '#8071ff', borderWidth: 3, borderColor: '#fff', marginTop: -4 } });
