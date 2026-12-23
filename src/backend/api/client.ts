@@ -18,6 +18,7 @@ export interface RequestOptions {
   body?: unknown;
   authenticated?: boolean;
   signal?: AbortSignal;
+  response_type?: 'json' | 'text';
 }
 
 export class ApiError extends Error {
@@ -115,15 +116,16 @@ async function sendRequest(
       cache: 'no-store',
     });
   } catch (err) {
-    console.error(err)
-
     checkCancellation(options.signal);
+    console.error(err);
+
     throw new ApiError(0, 'NETWORK_ERROR');
   }
 }
 
 async function readResponse<T>(
   response: Response,
+  response_type: 'json' | 'text' = 'json',
 ): Promise<T> {
   let text: string;
 
@@ -131,6 +133,10 @@ async function readResponse<T>(
     text = await response.text();
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR');
+  }
+
+  if (response_type === 'text' && response.ok) {
+    return text as T;
   }
 
   let data: unknown;
@@ -203,7 +209,7 @@ export function refreshSession(
           { method: 'GET' },
           current_refresh_token,
         );
-
+        console.log("re",response)
         if (response.status === 401) {
           throw new ApiError(
             401,
@@ -321,7 +327,7 @@ export async function request<T>(
       response.status !== 401 ||
       !options.authenticated
     ) {
-      return readResponse<T>(response);
+      return readResponse<T>(response, options.response_type);
     }
 
     if (attempt === max_refresh_attempts) {

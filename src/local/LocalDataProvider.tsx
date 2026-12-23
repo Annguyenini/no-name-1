@@ -1,12 +1,14 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { backend_url } from '@/backend/config';
 import { useProfile } from '@/profile/ProfileProvider';
 import { openLocalDatabase } from './database';
 import { TripRepository } from './repository';
 import { cleanupOrphanPhotos, saveErrorMessage } from './media';
+import { listReferencedLocalFileNames } from '@/powersync/trip-content';
+import { retryPendingTripContentUploads } from '@/powersync/trip-content-upload';
 const local_context = createContext<TripRepository | null>(null);
 export function useLocalData() { const value = useContext(local_context); if (!value)
     throw new Error('Local database is not ready.'); return value; }
@@ -28,16 +30,25 @@ export function LocalDataProvider({ children }: PropsWithChildren) {
                 const db = await openLocalDatabase();
                 const scope = `${backend_url.replace(/\/+$/, '')}|${user_id}`;
                 const next = new TripRepository(db, scope, user_id, randomUUID);
-                const referenced = await next.referencedFiles();
-                // Only app-owned files without a committed SQL reference can be removed.
-                try {
-                    cleanupOrphanPhotos(scope, new Set(referenced.map(row => row.file_name)));
-                }
-                catch { /* Optional cleanup cannot block access to saved trips. */ }
                 if (active) {
                     setRepo(next);
                     setError('');
                 }
+                // Run orphan photo cleanup in the background and keep files referenced by either local SQLite or PowerSync.
+                void (async () => {
+                    try {
+                        const [local_referenced, powersync_referenced] = await Promise.all([
+                            next.referencedFiles(),
+                            listReferencedLocalFileNames(),
+                        ]);
+                        const keep = new Set([
+                            ...local_referenced.map(row => row.file_name),
+                            ...powersync_referenced,
+                        ]);
+                        cleanupOrphanPhotos(scope, keep);
+                    }
+                    catch { /* Optional cleanup cannot block access to saved trips. */ }
+                })();
             }
             catch (failure) {
                 if (active)
@@ -49,6 +60,18 @@ export function LocalDataProvider({ children }: PropsWithChildren) {
     }, [user_id, attempt]);
     useEffect(() => { if (repo && username !== undefined && display_name !== undefined)
         void repo.saveOwnProfile(username, display_name).catch(() => { }); }, [repo, username, display_name]);
+    // Retry pending/failed PowerSync media uploads on startup and whenever the app returns to foreground.
+    useEffect(() => {
+        if (!repo)
+            return;
+        const scope = repo.scope;
+        void retryPendingTripContentUploads(scope).catch(() => { });
+        const listener = AppState.addEventListener('change', state => {
+            if (state === 'active')
+                void retryPendingTripContentUploads(scope).catch(() => { });
+        });
+        return () => listener.remove();
+    }, [repo]);
     if (!repo)
         return <View style={{ flex: 1, backgroundColor: '#fff1db', padding: 28, alignItems: 'center', justifyContent: 'center', gap: 16 }}>
     {error ? <><Text accessibilityRole="alert" style={{ color: '#211644', textAlign: 'center' }}>{error}</Text><Pressable accessibilityRole="button" onPress={() => setAttempt(value => value + 1)} style={{ padding: 16, backgroundColor: '#ffe36b', borderRadius: 24 }}><Text>Retry local storage</Text></Pressable></> : <><ActivityIndicator color="#8b80ff"/><Text>Opening your trips…</Text></>}
