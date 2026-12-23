@@ -250,7 +250,7 @@ export default function TripDetailScreen() {
       <TripSummaryCard summary={trip_summary}/>
       {trip_summary.geotagged_count >= 2 && (
         <Button
-          title="▶ Replay trip in 3D"
+          title="▶ Replay trip in 3D (beta)"
           onPress={() => router.push({ pathname: '/(main)/(tabs)', params: { replay_trip_id: id } })}
         />
       )}

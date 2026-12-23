@@ -5,6 +5,6 @@ export default function MainTabs() {
   <Tabs.Screen name="index" options={{ title: 'Map', tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 22 }}>⌖</Text> }}/>
   <Tabs.Screen name="camera" options={{ title: 'Camera', tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>📷</Text> }}/>
   <Tabs.Screen name="trips" options={{ title: 'Trips', tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 22 }}>▣</Text> }}/>
-  <Tabs.Screen name="friends" options={{ title: 'Friends', tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 22 }}>👥</Text> }}/>
+  {/*<Tabs.Screen name="friends" options={{ title: 'Friends', tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 22 }}>👥</Text> }}/>*/}
     </Tabs>;
 }
