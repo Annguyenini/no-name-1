@@ -34,7 +34,8 @@ export interface Memory {
     created_at: string;
     updated_at: string;
     local_version: number;
-    deleted_at: string | null;
+  deleted_at: string | null;
+  upload_status:string|null
 }
 export interface FriendRequest {
     id: string;

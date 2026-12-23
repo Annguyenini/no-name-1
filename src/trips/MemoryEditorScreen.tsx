@@ -7,6 +7,17 @@ import * as Location from 'expo-location';
 import { useLocalData } from '@/local/LocalDataProvider';
 import { assertStorage, chooseTripMedia, discardUncommittedPhoto, isVideoFile, mediaUri, persistTripMedia, PhotoPermissionError, saveErrorMessage } from '@/local/media';
 import TripVideo from '@/local/TripVideo';
+import { useProfile } from '@/profile/ProfileProvider';
+import { getPowerSyncTrip } from '@/powersync/trips';
+import {
+    createTripContentCard,
+    createTripContentFile,
+    getTripContentCard,
+    listTripContentFiles,
+    updateTripContentCard,
+    updateTripContentFileUploadState,
+} from '@/powersync/trip-content';
+import { uploadTripContentFile } from '@/powersync/trip-content-upload';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
 export default function MemoryEditorScreen() {
     const { trip_id, memory_id } = useLocalSearchParams<{
@@ -14,9 +25,12 @@ export default function MemoryEditorScreen() {
         memory_id?: string;
     }>();
     const repo = useLocalData();
+    const { profile } = useProfile();
+    const owner_id = profile?.id || repo.user_id;
     const [new_id] = useState(() => randomUUID());
     const [uri, setUri] = useState<string | null>(null);
     const [existing_file, setExistingFile] = useState<string | null>(null);
+    const [existing_file_id, setExistingFileId] = useState<string | null>(null);
     const [source, setSource] = useState<'library' | 'camera'>('library');
     const [is_video, setIsVideo] = useState(false);
     const [captured_at, setCapturedAt] = useState<string | null>(null);
@@ -36,21 +50,29 @@ export default function MemoryEditorScreen() {
         mounted.current = true;
         async function load() {
             try {
-                const trip = await repo.getTrip(trip_id);
+                const trip = await getPowerSyncTrip(trip_id);
                 if (!trip)
                     throw new Error('This trip is no longer available.');
                 if (memory_id) {
-                    const memory = await repo.getMemory(memory_id);
-                    if (!memory || memory.owner_id !== repo.user_id || memory.trip_id !== trip_id)
+                    const card = await getTripContentCard(memory_id);
+                    if (!card || card.owner_id !== owner_id || card.trip_id !== trip_id)
                         throw new Error('This memory cannot be edited.');
+                    const files = await listTripContentFiles(memory_id);
+                    const file = files[0] ?? null;
+                    const local_file_name = file?.meta_data.local_file_name ?? null;
                     if (active) {
-                        setUri(mediaUri(repo.scope, memory.file_name));
-                        setExistingFile(memory.file_name);
-                        setSource(memory.source);
-                        setIsVideo(isVideoFile(memory.file_name));
-                        setCapturedAt(memory.captured_at);
-                        setCaption(memory.caption);
-                        setPoint(memory.latitude !== null ? { latitude: memory.latitude, longitude: memory.longitude! } : null);
+                        setUri(local_file_name ? mediaUri(repo.scope, local_file_name) : null);
+                        setExistingFile(local_file_name);
+                        setExistingFileId(file?.id ?? null);
+                        setSource(card.meta_data.source === 'camera' ? 'camera' : 'library');
+                        setIsVideo(file ? (file.mime_type === 'video/mp4' || (local_file_name ? isVideoFile(local_file_name) : false)) : false);
+                        setCapturedAt(card.meta_data.captured_at ?? null);
+                        setCaption(card.meta_data.note ?? '');
+                        setPoint(
+                            typeof card.meta_data.latitude === 'number' && typeof card.meta_data.longitude === 'number'
+                                ? { latitude: card.meta_data.latitude, longitude: card.meta_data.longitude }
+                                : null,
+                        );
                     }
                 }
                 const draft = await repo.getPickerDraft();
@@ -82,7 +104,7 @@ export default function MemoryEditorScreen() {
         }
         void load();
         return () => { active = false; mounted.current = false; };
-    }, [repo, trip_id, memory_id]);
+    }, [repo, owner_id, trip_id, memory_id]);
     async function selectMedia(next_source: 'library' | 'camera', media_type: 'images' | 'videos') {
         if (lock.current)
             return;
@@ -165,7 +187,78 @@ export default function MemoryEditorScreen() {
                 added_file = saved.file_name;
                 file_name = saved.file_name;
             }
-            await repo.saveMemory({ id: memory_id ?? new_id, trip_id, caption, file_name, source, captured_at, latitude: point?.latitude ?? null, longitude: point?.longitude ?? null });
+            const card_id = memory_id ?? new_id;
+            const meta_data = {
+                note: caption.trim() || null,
+                source,
+                captured_at,
+                latitude: point?.latitude ?? null,
+                longitude: point?.longitude ?? null,
+            };
+            const mime_type = is_video || isVideoFile(file_name) ? 'video/mp4' as const : 'image/jpeg' as const;
+            const file_type = mime_type === 'video/mp4' ? 'video' : 'image';
+            let upload_file_id: string | null = null;
+            if (memory_id) {
+                await updateTripContentCard({ id: card_id, meta_data });
+                if (added_file) {
+                    if (existing_file_id) {
+                        upload_file_id = existing_file_id;
+                        await updateTripContentFileUploadState({
+                            id: existing_file_id,
+                            upload_status: 'pending',
+                            meta_data: {
+                                local_associate_id: existing_file_id,
+                                local_file_name: file_name,
+                            },
+                        });
+                    } else {
+                        upload_file_id = randomUUID();
+                        await createTripContentFile({
+                            id: upload_file_id,
+                            content_id: card_id,
+                            file_type,
+                            mime_type,
+                            upload_status: 'pending',
+                            meta_data: {
+                                local_associate_id: upload_file_id,
+                                local_file_name: file_name,
+                            },
+                        });
+                    }
+                }
+            } else {
+                await createTripContentCard({
+                    id: card_id,
+                    owner_id,
+                    trip_id,
+                    privacy: 'private',
+                    meta_data,
+                });
+                upload_file_id = randomUUID();
+                await createTripContentFile({
+                    id: upload_file_id,
+                    content_id: card_id,
+                    file_type,
+                    mime_type,
+                    upload_status: 'pending',
+                    meta_data: {
+                        local_associate_id: upload_file_id,
+                        local_file_name: file_name,
+                    },
+                });
+            }
+            const local_uri = mediaUri(repo.scope, file_name);
+            if (upload_file_id && local_uri) {
+                void uploadTripContentFile({
+                    trip_id,
+                    file_id: upload_file_id,
+                    local_uri,
+                    content_type: mime_type,
+                }).catch((upload_error: unknown) => {
+                    console.warn('Trip content file upload failed:', upload_error);
+                });
+            }
+            await repo.clearPickerDraft().catch(() => {});
             added_file = null;
             if (mounted.current)
                 router.back();
