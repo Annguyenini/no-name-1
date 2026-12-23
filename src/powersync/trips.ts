@@ -28,6 +28,7 @@ export function mapPowerSyncTrip(row: PowerSyncTripRow): Trip {
     local_version: 1,
     deleted_at: null,
     memory_count: 0,
+    image_cover_key: row.image_cover_key,
   };
 }
 
@@ -88,6 +89,7 @@ export async function createPowerSyncTrip(input: {
     local_version: 1,
     deleted_at: null,
     memory_count: 0,
+    image_cover_key: null,
   };
 }
 

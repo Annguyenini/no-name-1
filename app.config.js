@@ -58,6 +58,14 @@ module.exports = {
           microphonePermission: 'Allow no name to record audio in trip memory videos.',
         },
       ],
+      [
+        'expo-camera',
+        {
+          cameraPermission: 'Allow no name to take photos and record videos for your trip memories.',
+          microphonePermission: 'Allow no name to record audio in trip memory videos.',
+          recordAudioAndroid: true,
+        },
+      ],
       'expo-video',
       '@rnmapbox/maps',
       [
