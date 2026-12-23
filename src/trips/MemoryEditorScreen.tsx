@@ -20,10 +20,12 @@ import {
 import { uploadTripContentFile } from '@/powersync/trip-content-upload';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
 export default function MemoryEditorScreen() {
-    const { trip_id, memory_id } = useLocalSearchParams<{
+    const { trip_id, memory_id, capture } = useLocalSearchParams<{
         trip_id: string;
         memory_id?: string;
+        capture?: 'photo' | 'video';
     }>();
+    const auto_capture_started = useRef(false);
     const repo = useLocalData();
     const { profile } = useProfile();
     const owner_id = profile?.id || repo.user_id;
@@ -140,6 +142,19 @@ export default function MemoryEditorScreen() {
                 setBusy(false);
         }
     }
+    useEffect(() => {
+        if (loading || memory_id || auto_capture_started.current) return;
+        if (capture === 'photo' || capture === 'video') {
+            auto_capture_started.current = true;
+            const timer = setTimeout(() => {
+                if (mounted.current) {
+                    void selectMedia('camera', capture === 'video' ? 'videos' : 'images');
+                }
+            }, 0);
+            return () => clearTimeout(timer);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loading, memory_id, capture]);
     async function attachLocation() {
         if (lock.current)
             return;

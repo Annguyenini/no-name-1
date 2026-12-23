@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/ui/Avatar';
+import { useLocalData } from '@/local/LocalDataProvider';
 import { useProfile } from '@/profile/ProfileProvider';
 import type { Trip } from '@/local/repository';
+import { getLocalTripCoverUri } from '@/powersync/trip-cover-upload';
 import { mapbox_public_token } from './map.config';
 import MapViewport from './MapViewport';
 import { formatCompactTripDateTime, formatTripDateTime } from '@/trips/trip-date-time';
 
 export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [], has_unread = false }: { onProfile?: () => void; onUpdates?: () => void; onOpenTrip?: (trip_id: string) => void; active_trips?: Trip[]; has_unread?: boolean }) {
+  const repo = useLocalData();
   const { profile, avatar_uri, notice } = useProfile();
   const insets = useSafeAreaInsets();
   const [map_error, setMapError] = useState(false);
@@ -93,12 +97,18 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
         </View>
         {active_trips.length === 0 ? <Text style={styles.copy}>Trips that are underway will show here.</Text> : active_list_open ?
           <ScrollView style={styles.active_list} contentContainerStyle={{ gap: 8 }}>
-            {active_trips.map(trip => <Pressable key={trip.id} accessibilityRole="button" accessibilityLabel={`Open active trip ${trip.name}`} onPress={() => onOpenTrip?.(trip.id)} style={({ pressed }) => [styles.trip_item, { opacity: pressed ? 0.75 : 1 }]}>
-              <View style={styles.active_dot}/><View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.trip_name}>{trip.name}</Text><Text style={styles.copy}>{formatTripDateTime(trip.start_date)}{trip.end_date ? ` → ${formatTripDateTime(trip.end_date, true)}` : ' · Ongoing'}</Text><Text style={styles.copy}>📷 {trip.memory_count ?? 0} {trip.memory_count === 1 ? 'memory' : 'memories'}</Text></View><Text style={styles.trip_action}>Open ↗</Text>
-            </Pressable>)}
-          </ScrollView> : <Pressable accessibilityRole="button" accessibilityLabel={`Open active trip ${active_trips[0].name}`} onPress={() => onOpenTrip?.(active_trips[0].id)} style={({ pressed }) => [styles.collapsed_trip, { opacity: pressed ? 0.75 : 1 }]}>
-            <View style={styles.active_dot}/><View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.collapsed_trip_name}>{active_trips[0].name}</Text><Text numberOfLines={1} style={styles.collapsed_trip_copy}>{active_trips[0].end_date ? `${formatCompactTripDateTime(active_trips[0].start_date)} → ${formatCompactTripDateTime(active_trips[0].end_date, true)}` : `${formatCompactTripDateTime(active_trips[0].start_date)} · Ongoing`}</Text></View><Text style={styles.collapsed_trip_copy}>📷 {active_trips[0].memory_count ?? 0}</Text>
-          </Pressable>}
+            {active_trips.map(trip => {
+              const cover_uri = getLocalTripCoverUri(repo.scope, trip.id);
+              return <Pressable key={trip.id} accessibilityRole="button" accessibilityLabel={`Open active trip ${trip.name}`} onPress={() => onOpenTrip?.(trip.id)} style={({ pressed }) => [styles.trip_item, { opacity: pressed ? 0.75 : 1 }]}>
+                {cover_uri ? <Image accessibilityLabel={`${trip.name} cover`} source={{ uri: cover_uri }} cachePolicy="memory-disk" contentFit="cover" style={styles.active_cover} /> : <View style={styles.active_dot}/>}<View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.trip_name}>{trip.name}</Text><Text style={styles.copy}>{formatTripDateTime(trip.start_date)}{trip.end_date ? ` → ${formatTripDateTime(trip.end_date, true)}` : ' · Ongoing'}</Text><Text style={styles.copy}>📷 {trip.memory_count ?? 0} {trip.memory_count === 1 ? 'memory' : 'memories'}</Text></View><Text style={styles.trip_action}>Open ↗</Text>
+              </Pressable>;
+            })}
+          </ScrollView> : (() => {
+            const cover_uri = getLocalTripCoverUri(repo.scope, active_trips[0].id);
+            return <Pressable accessibilityRole="button" accessibilityLabel={`Open active trip ${active_trips[0].name}`} onPress={() => onOpenTrip?.(active_trips[0].id)} style={({ pressed }) => [styles.collapsed_trip, { opacity: pressed ? 0.75 : 1 }]}>
+              {cover_uri ? <Image accessibilityLabel={`${active_trips[0].name} cover`} source={{ uri: cover_uri }} cachePolicy="memory-disk" contentFit="cover" style={styles.collapsed_cover} /> : <View style={styles.active_dot}/>}<View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.collapsed_trip_name}>{active_trips[0].name}</Text><Text numberOfLines={1} style={styles.collapsed_trip_copy}>{active_trips[0].end_date ? `${formatCompactTripDateTime(active_trips[0].start_date)} → ${formatCompactTripDateTime(active_trips[0].end_date, true)}` : `${formatCompactTripDateTime(active_trips[0].start_date)} · Ongoing`}</Text></View><Text style={styles.collapsed_trip_copy}>📷 {active_trips[0].memory_count ?? 0}</Text>
+            </Pressable>;
+          })()}
         {active_list_open && <Pressable accessibilityRole="button" accessibilityLabel="Try sample replay" onPress={() => { setProgress(0); setDemo(true); setPlaying(false); }} style={{ minHeight: 34, justifyContent: 'center' }}><Text style={styles.copy}>Try a sample replay ↗</Text></Pressable>}
         {active_list_open && !!(location_message || notice) && <Text accessibilityLiveRegion="polite" style={[styles.copy, { marginTop: 2 }]}>{location_message || notice}</Text>}
       </>}
@@ -135,6 +145,8 @@ const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#fff1db'
   trip_item: { minHeight: 76, padding: 12, borderRadius: 17, borderWidth: 1, borderColor: '#ded8ca', backgroundColor: '#f8f7f1', flexDirection: 'row', alignItems: 'center', gap: 9 },
   collapsed_trip: { minHeight: 44, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 13, borderWidth: 1, borderColor: '#ded8ca', backgroundColor: '#f8f7f1', flexDirection: 'row', alignItems: 'center', gap: 7 },
   active_dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#72b96a' },
+  active_cover: { width: 48, height: 48, borderRadius: 12 },
+  collapsed_cover: { width: 32, height: 32, borderRadius: 8 },
   trip_name: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#211644' },
   collapsed_trip_name: { fontFamily: 'Nunito', fontSize: 14, fontWeight: '900', color: '#211644' },
   collapsed_trip_copy: { fontFamily: 'Nunito', fontSize: 11, lineHeight: 15, color: '#75658d' },

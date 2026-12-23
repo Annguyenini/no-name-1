@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
+import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useLocalData } from '@/local/LocalDataProvider';
-import { assertStorage, saveErrorMessage } from '@/local/media';
+import { assertStorage, chooseTripPhoto, saveErrorMessage } from '@/local/media';
 import {
   createPowerSyncTrip,
   getPowerSyncTrip,
   updatePowerSyncTrip,
 } from '@/powersync/trips';
+import {
+  getLocalTripCoverUri,
+  saveLocalTripCover,
+  uploadTripCover,
+} from '@/powersync/trip-cover-upload';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
 import { TripDateTimeField } from './TripDateTimeField';
 import { parseTripDateTime } from './trip-date-time';
@@ -21,25 +27,65 @@ export default function TripFormScreen() {
     const [name, setName] = useState('');
     const [start_date, setStartDate] = useState<Date | null>(null);
     const [end_date, setEndDate] = useState<Date | null>(null);
+    const [cover_uri, setCoverUri] = useState<string | null>(null);
+    const [cover_changed, setCoverChanged] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [loading, setLoading] = useState(!!id);
     const lock = useRef(false);
-    useEffect(() => { let active = true; if (!id)
-        return; getPowerSyncTrip(id).then(trip => { if (!active)
-        return; if (!trip)
-        throw new Error('This trip is no longer available.'); setName(trip.name); setStartDate(parseTripDateTime(trip.start_date)); setEndDate(parseTripDateTime(trip.end_date, true)); }).catch(() => { if (active)
-        setError('Unable to open this trip.'); }).finally(() => { if (active)
-        setLoading(false); }); return () => { active = false; }; }, [id]);
+    useEffect(() => {
+        let active = true;
+        if (!id) return;
+        getPowerSyncTrip(id).then(trip => {
+            if (!active) return;
+            if (!trip) throw new Error('This trip is no longer available.');
+            setName(trip.name);
+            setStartDate(parseTripDateTime(trip.start_date));
+            setEndDate(parseTripDateTime(trip.end_date, true));
+            setCoverUri(getLocalTripCoverUri(repo.scope, id));
+        }).catch(() => {
+            if (active) setError('Unable to open this trip.');
+        }).finally(() => {
+            if (active) setLoading(false);
+        });
+        return () => { active = false; };
+    }, [id, repo.scope]);
+    async function pickCover() {
+        if (lock.current) return;
+        lock.current = true;
+        setError('');
+        try {
+            const asset = await chooseTripPhoto('library');
+            if (asset) {
+                setCoverUri(asset.uri);
+                setCoverChanged(true);
+            }
+        } catch (failure) {
+            setError(saveErrorMessage(failure));
+        } finally {
+            lock.current = false;
+        }
+    }
     async function save() { if (lock.current)
         return; lock.current = true; setBusy(true); setError(''); try {
         assertStorage();
+        const trip_id = id ?? new_id;
         const start_value = start_date?.toISOString() ?? '';
         const end_value = end_date?.toISOString() ?? '';
         if (id)
             await updatePowerSyncTrip({ id, name, start_date: start_value, end_date: end_value });
         else
             await createPowerSyncTrip({ id: new_id, owner_id: repo.user_id, name, start_date: start_value, end_date: end_value });
+        if (cover_changed && cover_uri) {
+            const saved_cover_uri = await saveLocalTripCover(repo.scope, trip_id, cover_uri);
+            void uploadTripCover({
+                trip_id,
+                local_uri: saved_cover_uri,
+                content_type: 'image/jpeg',
+            }).catch((upload_error: unknown) => {
+                console.warn('Trip cover upload failed:', upload_error);
+            });
+        }
         if (id)
             router.back();
         else
@@ -53,6 +99,11 @@ export default function TripFormScreen() {
         setBusy(false);
     } }
     return <Page title={id ? 'Trip details' : 'A new adventure'} back><Feedback text={error}/><Field label="Trip name" placeholder="e.g. Weekend walk" value={name} onChangeText={setName} editable={!busy && !loading}/>
+    <View style={ui.card}>
+      <Text style={ui.label}>Trip cover · optional</Text>
+      {cover_uri && <Image accessibilityLabel="Trip cover preview" source={{ uri: cover_uri }} cachePolicy="memory-disk" contentFit="cover" style={{ width: '100%', height: 180, borderRadius: 18 }} />}
+      <Button title={cover_uri ? 'Change cover photo' : 'Choose cover photo'} secondary disabled={busy || loading} onPress={() => { void pickCover(); }} />
+    </View>
     <View style={ui.card}><Text style={ui.label}>Trip dates · optional</Text><TripDateTimeField label="Starts" value={start_date} onChange={setStartDate} disabled={busy || loading}/><TripDateTimeField label="Ends" value={end_date} onChange={setEndDate} disabled={busy || loading}/><Text style={ui.small}>Choose the local date and time for each end of your trip.</Text></View>
     <Text style={ui.copy}>🔒 Only you until shared</Text><Button title={id ? 'Save changes' : 'Create trip'} busy={busy} disabled={loading} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone first. If storage is full, the save is canceled.</Text>
   </Page>;

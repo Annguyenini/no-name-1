@@ -1,0 +1,565 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  CameraView,
+  useCameraPermissions,
+  useMicrophonePermissions,
+  type CameraMode,
+  type CameraType,
+  type FlashMode,
+} from 'expo-camera';
+import { Image } from 'expo-image';
+import { useQuery } from '@powersync/react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { randomUUID } from 'expo-crypto';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalData } from '@/local/LocalDataProvider';
+import { assertStorage, persistTripMedia, discardUncommittedPhoto, saveErrorMessage } from '@/local/media';
+import TripVideo from '@/local/TripVideo';
+import { useProfile } from '@/profile/ProfileProvider';
+import { list_trips_sql, mapPowerSyncTrip, type PowerSyncTripRow } from '@/powersync/trips';
+import { createTripContentCard, createTripContentFile } from '@/powersync/trip-content';
+import { uploadTripContentFile } from '@/powersync/trip-content-upload';
+import { findActiveTrips } from './current-trip';
+
+const max_video_seconds = 15;
+
+interface CapturedMedia {
+  uri: string;
+  is_video: boolean;
+  captured_at: string;
+}
+
+export default function CameraScreen() {
+  const insets = useSafeAreaInsets();
+  const repo = useLocalData();
+  const { profile } = useProfile();
+  const owner_id = profile?.id || repo.user_id;
+  const camera_ref = useRef<CameraView>(null);
+
+  const [camera_permission, requestCameraPermission] = useCameraPermissions();
+  const [mic_permission, requestMicPermission] = useMicrophonePermissions();
+  const [focused, setFocused] = useState(false);
+
+  const [facing, setFacing] = useState<CameraType>('back');
+  const [flash, setFlash] = useState<FlashMode>('off');
+  const [mode, setMode] = useState<CameraMode>('picture');
+  const [zoom, setZoom] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [recording_seconds, setRecordingSeconds] = useState(0);
+  const [capturing, setCapturing] = useState(false);
+  const [captured, setCaptured] = useState<CapturedMedia | null>(null);
+
+  const [selected_trip_id, setSelectedTripId] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const { data: trip_rows } = useQuery<PowerSyncTripRow>(list_trips_sql);
+  const trips = useMemo(() => trip_rows.map(mapPowerSyncTrip), [trip_rows]);
+  const active_trips = useMemo(() => findActiveTrips(trips), [trips]);
+
+  // Default to the user's explicit selection, else the most recent active trip, else the first trip.
+  const effective_trip_id = useMemo(() => {
+    if (selected_trip_id && trips.some((trip) => trip.id === selected_trip_id)) {
+      return selected_trip_id;
+    }
+    return active_trips[0]?.id ?? trips[0]?.id ?? null;
+  }, [selected_trip_id, active_trips, trips]);
+
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true);
+      return () => {
+        setFocused(false);
+        if (recording) {
+          camera_ref.current?.stopRecording();
+        }
+      };
+    }, [recording]),
+  );
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = setInterval(() => {
+      setRecordingSeconds((seconds) => Math.min(max_video_seconds, seconds + 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [recording]);
+
+  async function ensureMicForVideo(): Promise<boolean> {
+    if (mic_permission?.granted) return true;
+    if (mic_permission && !mic_permission.canAskAgain) {
+      setError('Microphone access is off. Enable it in Settings to record video with audio.');
+      return false;
+    }
+    const result = await requestMicPermission();
+    return result.granted;
+  }
+
+  function cycleFlash() {
+    setFlash((current) => (current === 'off' ? 'on' : current === 'on' ? 'auto' : 'off'));
+  }
+
+  async function handleShutter() {
+    if (capturing || !camera_ref.current) return;
+    setError('');
+
+    if (mode === 'video') {
+      if (recording) {
+        camera_ref.current.stopRecording();
+        return;
+      }
+      await ensureMicForVideo();
+      setRecording(true);
+      setRecordingSeconds(0);
+      try {
+        const video = await camera_ref.current.recordAsync({ maxDuration: max_video_seconds });
+        if (video?.uri) {
+          setCaptured({
+            uri: video.uri,
+            is_video: true,
+            captured_at: new Date().toISOString(),
+          });
+        }
+      } catch (failure) {
+        setError(saveErrorMessage(failure));
+      } finally {
+        setRecording(false);
+        setRecordingSeconds(0);
+      }
+      return;
+    }
+
+    setCapturing(true);
+    try {
+      const photo = await camera_ref.current.takePictureAsync({ quality: 0.85 });
+      if (photo?.uri) {
+        setCaptured({
+          uri: photo.uri,
+          is_video: false,
+          captured_at: new Date().toISOString(),
+        });
+      }
+    } catch (failure) {
+      setError(saveErrorMessage(failure));
+    } finally {
+      setCapturing(false);
+    }
+  }
+
+  async function saveCapturedMedia() {
+    if (!captured || saving) return;
+    if (!effective_trip_id) {
+      setError('Create a trip first so we know where to save this moment.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    let added_file: string | null = null;
+    try {
+      assertStorage();
+      const saved = await persistTripMedia(repo.scope, captured.uri, captured.is_video);
+      added_file = saved.file_name;
+
+      const card_id = randomUUID();
+      const file_id = randomUUID();
+      const mime_type = captured.is_video ? 'video/mp4' : 'image/jpeg';
+      const file_type = captured.is_video ? 'video' : 'image';
+
+      await createTripContentCard({
+        id: card_id,
+        owner_id,
+        trip_id: effective_trip_id,
+        privacy: 'private',
+        meta_data: {
+          note: note.trim() || null,
+          source: 'camera',
+          captured_at: captured.captured_at,
+          latitude: null,
+          longitude: null,
+        },
+      });
+      await createTripContentFile({
+        id: file_id,
+        content_id: card_id,
+        file_type,
+        mime_type,
+        upload_status: 'pending',
+        meta_data: {
+          local_associate_id: file_id,
+          local_file_name: saved.file_name,
+        },
+      });
+
+      void uploadTripContentFile({
+        trip_id: effective_trip_id,
+        file_id,
+        local_uri: saved.uri,
+        content_type: mime_type,
+      }).catch((upload_error: unknown) => {
+        console.warn('Trip content file upload failed:', upload_error);
+      });
+
+      added_file = null;
+      setCaptured(null);
+      setNote('');
+      router.push({ pathname: '/(main)/trip/[id]', params: { id: effective_trip_id } });
+    } catch (failure) {
+      if (added_file) discardUncommittedPhoto(repo.scope, added_file);
+      setError(saveErrorMessage(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // Permission loading / prompt states.
+  if (!camera_permission) {
+    return (
+      <View style={styles.permission_screen}>
+        <ActivityIndicator color="#8b80ff" />
+      </View>
+    );
+  }
+
+  if (!camera_permission.granted) {
+    return (
+      <View style={styles.permission_screen}>
+        <Text style={styles.permission_title}>Camera access</Text>
+        <Text style={styles.permission_body}>
+          Allow camera access to take photos and record 15-second videos for your trips.
+        </Text>
+        {camera_permission.canAskAgain ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => { void requestCameraPermission(); }}
+            style={styles.primary_button}
+          >
+            <Text style={styles.primary_button_text}>Allow camera</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => { void Linking.openSettings().catch(() => undefined); }}
+            style={styles.primary_button}
+          >
+            <Text style={styles.primary_button_text}>Open Settings</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+
+  // Post-capture review screen with trip selector.
+  if (captured) {
+    return (
+      <View style={[styles.review_screen, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
+        <View style={styles.review_header}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={saving}
+            onPress={() => { setCaptured(null); setError(''); }}
+            style={styles.pill_button}
+          >
+            <Text style={styles.pill_button_text}>Retake</Text>
+          </Pressable>
+          <Text style={styles.review_title}>{captured.is_video ? 'Video clip' : 'Photo'}</Text>
+          <View style={{ width: 68 }} />
+        </View>
+
+        <View style={styles.review_media_wrap}>
+          {captured.is_video ? (
+            <TripVideo uri={captured.uri} style={styles.review_media} />
+          ) : (
+            <Image
+              accessibilityLabel="Captured photo preview"
+              source={{ uri: captured.uri }}
+              contentFit="cover"
+              style={styles.review_media}
+            />
+          )}
+        </View>
+
+        <View style={styles.review_panel}>
+          <Text style={styles.section_label}>Save to trip</Text>
+          {trips.length === 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/(main)/create-trip')}
+              style={styles.trip_chip_active}
+            >
+              <Text style={styles.trip_chip_text_active}>＋ Create a trip first</Text>
+            </Pressable>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trip_chip_row}>
+              {trips.map((trip) => {
+                const selected = trip.id === effective_trip_id;
+                return (
+                  <Pressable
+                    key={trip.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => setSelectedTripId(trip.id)}
+                    style={[styles.trip_chip, selected && styles.trip_chip_active]}
+                  >
+                    <Text numberOfLines={1} style={[styles.trip_chip_text, selected && styles.trip_chip_text_active]}>
+                      {trip.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <TextInput
+            value={note}
+            onChangeText={setNote}
+            placeholder="Add a note (optional)"
+            placeholderTextColor="#75658d"
+            editable={!saving}
+            style={styles.note_input}
+          />
+
+          {!!error && <Text style={styles.error_text}>{error}</Text>}
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={saving || !effective_trip_id}
+            onPress={() => { void saveCapturedMedia(); }}
+            style={[styles.primary_button, (saving || !effective_trip_id) && styles.button_disabled]}
+          >
+            {saving ? (
+              <ActivityIndicator color="#211644" />
+            ) : (
+              <Text style={styles.primary_button_text}>Save to trip</Text>
+            )}
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  // Live in-app camera view.
+  return (
+    <View style={styles.camera_screen}>
+      {focused && (
+        <CameraView
+          ref={camera_ref}
+          style={StyleSheet.absoluteFill}
+          facing={facing}
+          flash={flash}
+          mode={mode}
+          zoom={zoom}
+        />
+      )}
+
+      <View style={[styles.top_bar, { paddingTop: insets.top + 12 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Flash ${flash}`}
+          onPress={cycleFlash}
+          style={styles.control_pill}
+        >
+          <Text style={styles.control_text}>⚡ {flash.toUpperCase()}</Text>
+        </Pressable>
+
+        {recording && (
+          <View style={styles.recording_badge}>
+            <View style={styles.recording_dot} />
+            <Text style={styles.control_text}>
+              {recording_seconds}s / {max_video_seconds}s
+            </Text>
+          </View>
+        )}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Switch camera"
+          disabled={recording}
+          onPress={() => setFacing((current) => (current === 'back' ? 'front' : 'back'))}
+          style={styles.control_pill}
+        >
+          <Text style={styles.control_text}>⇄ {facing === 'back' ? 'Back' : 'Front'}</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.bottom_bar, { paddingBottom: insets.bottom + 18 }]}>
+        {!!error && <Text style={styles.camera_error}>{error}</Text>}
+
+        <View style={styles.mode_row}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={recording}
+            onPress={() => setMode('picture')}
+            style={[styles.mode_pill, mode === 'picture' && styles.mode_pill_active]}
+          >
+            <Text style={[styles.mode_text, mode === 'picture' && styles.mode_text_active]}>Photo</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={recording}
+            onPress={() => setMode('video')}
+            style={[styles.mode_pill, mode === 'video' && styles.mode_pill_active]}
+          >
+            <Text style={[styles.mode_text, mode === 'video' && styles.mode_text_active]}>Video · 15s</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setZoom((current) => (current === 0 ? 0.25 : 0))}
+            style={styles.mode_pill}
+          >
+            <Text style={styles.mode_text}>{zoom === 0 ? '1×' : '2×'}</Text>
+          </Pressable>
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={mode === 'video' ? (recording ? 'Stop recording' : 'Start recording') : 'Take photo'}
+          disabled={capturing}
+          onPress={() => { void handleShutter(); }}
+          style={styles.shutter_outer}
+        >
+          <View
+            style={[
+              styles.shutter_inner,
+              mode === 'video' && styles.shutter_video,
+              recording && styles.shutter_recording,
+            ]}
+          />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  camera_screen: { flex: 1, backgroundColor: '#111015' },
+  top_bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+  },
+  control_pill: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 20,
+    backgroundColor: 'rgba(17,16,21,0.58)',
+  },
+  control_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#fffdf9' },
+  recording_badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: 'rgba(220,38,38,0.85)',
+  },
+  recording_dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#fff' },
+  bottom_bar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    gap: 16,
+    paddingHorizontal: 20,
+  },
+  mode_row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  mode_pill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    backgroundColor: 'rgba(17,16,21,0.58)',
+  },
+  mode_pill_active: { backgroundColor: '#ffe36b' },
+  mode_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#fffdf9' },
+  mode_text_active: { color: '#211644' },
+  shutter_outer: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    borderWidth: 4,
+    borderColor: '#fffdf9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shutter_inner: { width: 62, height: 62, borderRadius: 31, backgroundColor: '#fffdf9' },
+  shutter_video: { backgroundColor: '#ef4444' },
+  shutter_recording: { width: 32, height: 32, borderRadius: 8 },
+  camera_error: {
+    fontFamily: 'Nunito',
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#ffe36b',
+    textAlign: 'center',
+    backgroundColor: 'rgba(17,16,21,0.72)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  permission_screen: {
+    flex: 1,
+    backgroundColor: '#fff1db',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    gap: 14,
+  },
+  permission_title: { fontFamily: 'Nunito', fontSize: 24, fontWeight: '900', color: '#211644' },
+  permission_body: { fontFamily: 'Nunito', fontSize: 15, color: '#75658d', textAlign: 'center', lineHeight: 22 },
+  primary_button: {
+    minHeight: 48,
+    paddingHorizontal: 22,
+    borderRadius: 24,
+    backgroundColor: '#ffe36b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  button_disabled: { opacity: 0.5 },
+  primary_button_text: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '900', color: '#211644' },
+  review_screen: { flex: 1, backgroundColor: '#fff1db', paddingHorizontal: 18, gap: 12 },
+  review_header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  review_title: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#211644' },
+  pill_button: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, backgroundColor: '#fffdf9' },
+  pill_button_text: { fontFamily: 'Nunito', fontSize: 14, fontWeight: '800', color: '#211644' },
+  review_media_wrap: { flex: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: '#111015' },
+  review_media: { width: '100%', height: '100%' },
+  review_panel: { gap: 10, padding: 14, borderRadius: 22, backgroundColor: '#fffdf9' },
+  section_label: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#75658d' },
+  trip_chip_row: { gap: 8 },
+  trip_chip: {
+    maxWidth: 180,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 18,
+    backgroundColor: '#f3f1ea',
+    borderWidth: 1,
+    borderColor: '#ded8ca',
+  },
+  trip_chip_active: { backgroundColor: '#ffe36b', borderColor: '#ffe36b' },
+  trip_chip_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#211644' },
+  trip_chip_text_active: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '900', color: '#211644' },
+  note_input: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: '#f8f7f1',
+    borderWidth: 1,
+    borderColor: '#ded8ca',
+    fontFamily: 'Nunito',
+    fontSize: 14,
+    color: '#211644',
+  },
+  error_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '700', color: '#dc2626' },
+});

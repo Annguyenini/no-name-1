@@ -20,6 +20,7 @@ export interface Trip {
     local_version: number;
     deleted_at: string | null;
     memory_count?: number;
+    image_cover_key?: string | null;
 }
 export interface Memory {
     id: string;
