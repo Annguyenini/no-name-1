@@ -14,7 +14,7 @@ export interface TripContentCardMetaData {
   longitude?: number | null;
   location_name?: string | null;
   note?: string | null;
-  source?: 'camera' | 'library';
+  source?: 'camera' | 'library' | 'track';
   captured_at?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -301,20 +301,37 @@ export async function updateTripContentFileUploadState(input: {
   );
 }
 
+export async function updateTripContentFileMetaData(input: {
+  id: string;
+  meta_data: TripContentFileMetaData;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  await powersync_db.execute(
+    'UPDATE trip_content_files SET meta_data = ?, last_modify_time = ? WHERE id = ?',
+    [JSON.stringify(input.meta_data), now, input.id],
+  );
+}
+
 export async function deleteTripContentFile(id: string): Promise<void> {
   await powersync_db.execute('DELETE FROM trip_content_files WHERE id = ?', [id]);
 }
 
 // Used by LocalDataProvider orphan cleanup so PowerSync-referenced local photos are never deleted on restart.
 export async function listReferencedLocalFileNames(): Promise<string[]> {
-  const rows = await powersync_db.getAll<{ meta_data: string | null }>(
-    'SELECT meta_data FROM trip_content_files',
-  );
+  const rows = await powersync_db.getAll<{
+    id: string;
+    mime_type: string | null;
+    meta_data: string | null;
+  }>('SELECT id, mime_type, meta_data FROM trip_content_files');
   const file_names: string[] = [];
   for (const row of rows) {
     const meta = parseJsonObject<TripContentFileMetaData>(row.meta_data);
     if (typeof meta.local_file_name === 'string' && meta.local_file_name.trim()) {
       file_names.push(meta.local_file_name.trim());
+    }
+    const extension = row.mime_type === 'video/mp4' ? 'mp4' : 'jpg';
+    if (row.id) {
+      file_names.push(`${row.id}.${extension}`);
     }
   }
   return file_names;

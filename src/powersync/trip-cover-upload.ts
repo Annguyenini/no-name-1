@@ -13,6 +13,71 @@ export function getLocalTripCoverUri(scope: string, trip_id: string): string | n
   return file.exists ? file.uri : null;
 }
 
+const in_flight_cover_downloads = new Map<string, Promise<string>>();
+
+/**
+ * Checks local disk first; if missing, fetches a signed read URL from
+ * `GET /trip/cover/:trip_id` and caches it under `trip-covers/<scope>/<trip_id>.jpg`.
+ */
+export async function downloadTripCover(
+  scope: string,
+  trip_id: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const existing = getLocalTripCoverUri(scope, trip_id);
+  if (existing) return existing;
+  if (!/^[a-f0-9-]+$/i.test(trip_id)) {
+    throw new TripCoverUploadError('Invalid trip ID for cover image.');
+  }
+
+  const key = `${scope}|${trip_id}`;
+  const pending = in_flight_cover_downloads.get(key);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const signed_url = await trip_cover_api.getCoverAccessUrl(trip_id, signal);
+    const dir = tripCoverDirectory(scope);
+    dir.create({ intermediates: true, idempotent: true });
+    const temp_file = new File(dir, `${trip_id}.jpg.tmp`);
+    const target_file = new File(dir, `${trip_id}.jpg`);
+    let moved = false;
+    try {
+      // Signed storage URL already supplies authorization. Never attach app tokens.
+      await File.downloadFileAsync(signed_url, temp_file, { idempotent: true });
+      if (!temp_file.exists || temp_file.size <= 0) {
+        throw new TripCoverUploadError('The downloaded cover image was empty.');
+      }
+      temp_file.moveSync(target_file, { overwrite: true });
+      moved = true;
+      if (!target_file.exists || target_file.size <= 0) {
+        throw new TripCoverUploadError('The downloaded cover image could not be saved.');
+      }
+      return target_file.uri;
+    } catch (error) {
+      console.warn('Trip cover download failed:', trip_id, error);
+      if (moved && target_file.exists) {
+        try { target_file.delete(); } catch { /* Best-effort cleanup. */ }
+      }
+      if (error instanceof TripCoverUploadError) throw error;
+      throw new TripCoverUploadError(
+        error instanceof Error ? error.message : 'Could not download the trip cover.',
+      );
+    } finally {
+      // moveSync updates temp_file.uri to the destination in expo-file-system v58.
+      if (!moved && temp_file.exists) {
+        try { temp_file.delete(); } catch { /* Best-effort temp cleanup. */ }
+      }
+    }
+  })();
+
+  in_flight_cover_downloads.set(key, task);
+  try {
+    return await task;
+  } finally {
+    in_flight_cover_downloads.delete(key);
+  }
+}
+
 export async function saveLocalTripCover(
   scope: string,
   trip_id: string,

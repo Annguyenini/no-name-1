@@ -73,14 +73,16 @@ module.exports = {
         {
           locationWhenInUsePermission:
             'Allow no name to show your location on the map while you use the app.',
-          locationAlwaysPermission: false,
-          locationAlwaysAndWhenInUsePermission: false,
+          locationAlwaysPermission:
+            'Allow no name to track your trip route in the background while tracking is turned on.',
+          locationAlwaysAndWhenInUsePermission:
+            'Allow no name to track your trip route in the background while tracking is turned on.',
           motionUsagePermission: false,
           locationFullAccuracyPermission: false,
           isAndroidMotionActivityEnabled: false,
-          isIosBackgroundLocationEnabled: false,
-          isAndroidBackgroundLocationEnabled: false,
-          isAndroidForegroundServiceEnabled: false,
+          isIosBackgroundLocationEnabled: true,
+          isAndroidBackgroundLocationEnabled: true,
+          isAndroidForegroundServiceEnabled: true,
         },
       ],
     ],

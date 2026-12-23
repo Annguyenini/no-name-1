@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore } 
 import type { PropsWithChildren } from 'react';
 import { ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
-import { backend_url } from '@/backend/config';
 import { useProfile } from '@/profile/ProfileProvider';
 import { openLocalDatabase } from './database';
 import { TripRepository } from './repository';
@@ -28,7 +27,7 @@ export function LocalDataProvider({ children }: PropsWithChildren) {
                 return;
             try {
                 const db = await openLocalDatabase();
-                const scope = `${backend_url.replace(/\/+$/, '')}|${user_id}`;
+                const scope = user_id;
                 const next = new TripRepository(db, scope, user_id, randomUUID);
                 if (active) {
                     setRepo(next);

@@ -5,7 +5,6 @@ import { SignIn, SignUp } from '@/auth';
 import { configureApi } from '@/backend/api/client';
 import { backend_url } from '@/backend/config';
 import { WelcomeScreen } from '@/auth/WelcomeScreen';
-
 configureApi(backend_url);
 export default function FrontendScreen() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
