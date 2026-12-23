@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, Linking, Text, View } from 'react-native';
+import { Alert, Image, Linking, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { useLocalData } from '@/local/LocalDataProvider';
-import { assertStorage, chooseTripMedia, discardUncommittedPhoto, isVideoFile, mediaUri, persistTripMedia, PhotoPermissionError, saveErrorMessage } from '@/local/media';
+import { assertStorage, chooseTripMedia, discardUncommittedPhoto, extractAssetLocation, isVideoFile, mediaUri, persistTripMedia, PhotoPermissionError, saveErrorMessage } from '@/local/media';
 import TripVideo from '@/local/TripVideo';
 import { useProfile } from '@/profile/ProfileProvider';
 import { getPowerSyncTrip } from '@/powersync/trips';
 import {
     createTripContentCard,
     createTripContentFile,
+    deleteTripContentCard,
     getTripContentCard,
     listTripContentFiles,
     updateTripContentCard,
@@ -43,6 +44,9 @@ export default function MemoryEditorScreen() {
     } | null>(null);
     const [busy, setBusy] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [card_point, setCardPoint] = useState<{ latitude: number; longitude: number } | null>(null);
+    const [card_captured_at, setCardCapturedAt] = useState<string | null>(null);
+    const [card_created_at, setCardCreatedAt] = useState<string | undefined>(undefined);
     const [message, setMessage] = useState('');
     const [settings, setSettings] = useState(false);
     const lock = useRef(false);
@@ -69,12 +73,15 @@ export default function MemoryEditorScreen() {
                         setSource(card.meta_data.source === 'camera' ? 'camera' : 'library');
                         setIsVideo(file ? (file.mime_type === 'video/mp4' || (local_file_name ? isVideoFile(local_file_name) : false)) : false);
                         setCapturedAt(card.meta_data.captured_at ?? null);
+                        setCardCapturedAt(card.meta_data.captured_at ?? null);
+                        setCardCreatedAt(card.meta_data.created_at);
                         setCaption(card.meta_data.note ?? '');
-                        setPoint(
+                        const loaded_point =
                             typeof card.meta_data.latitude === 'number' && typeof card.meta_data.longitude === 'number'
                                 ? { latitude: card.meta_data.latitude, longitude: card.meta_data.longitude }
-                                : null,
-                        );
+                                : null;
+                        setCardPoint(loaded_point);
+                        setPoint(loaded_point);
                     }
                 }
                 const draft = await repo.getPickerDraft();
@@ -124,8 +131,8 @@ export default function MemoryEditorScreen() {
                 setExistingFile(null);
                 setSource(next_source);
                 setIsVideo(media_type === 'videos' || asset.type === 'video');
-                setCapturedAt(next_source === 'camera' ? new Date().toISOString() : null);
-                setPoint(null);
+                setCapturedAt(current => card_captured_at ?? current ?? (next_source === 'camera' ? new Date().toISOString() : null));
+                setPoint(current => card_point ?? extractAssetLocation(asset) ?? current);
             }
             else
                 await repo.clearPickerDraft();
@@ -146,15 +153,12 @@ export default function MemoryEditorScreen() {
         if (loading || memory_id || auto_capture_started.current) return;
         if (capture === 'photo' || capture === 'video') {
             auto_capture_started.current = true;
-            const timer = setTimeout(() => {
-                if (mounted.current) {
-                    void selectMedia('camera', capture === 'video' ? 'videos' : 'images');
-                }
-            }, 0);
-            return () => clearTimeout(timer);
+            router.replace({
+                pathname: '/(main)/camera',
+                params: { trip_id, mode: capture === 'video' ? 'video' : 'picture' },
+            });
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [loading, memory_id, capture]);
+    }, [loading, memory_id, capture, trip_id]);
     async function attachLocation() {
         if (lock.current)
             return;
@@ -206,7 +210,8 @@ export default function MemoryEditorScreen() {
             const meta_data = {
                 note: caption.trim() || null,
                 source,
-                captured_at,
+                captured_at: card_captured_at ?? captured_at,
+                ...(card_created_at ? { created_at: card_created_at } : {}),
                 latitude: point?.latitude ?? null,
                 longitude: point?.longitude ?? null,
             };
@@ -290,12 +295,36 @@ export default function MemoryEditorScreen() {
                 setBusy(false);
         }
     }
-    return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View><View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => { void selectMedia('camera', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => { void selectMedia('camera', 'videos'); }}/></View></View>
+    async function removeMemory() {
+        if (!memory_id || lock.current) return;
+        lock.current = true;
+        setBusy(true);
+        setMessage('');
+        try {
+            await deleteTripContentCard(memory_id);
+            await repo.clearPickerDraft().catch(() => {});
+            if (mounted.current)
+                router.back();
+        }
+        catch (failure) {
+            if (mounted.current)
+                setMessage(saveErrorMessage(failure));
+        }
+        finally {
+            lock.current = false;
+            if (mounted.current)
+                setBusy(false);
+        }
+    }
+    return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View><View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'picture' } })}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'video' } })}/></View></View>
     {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 250, borderRadius: 24 }}/> : <Image accessibilityLabel="Selected photo preview" source={{ uri }} style={{ width: '100%', height: 250, borderRadius: 24 }} resizeMode="cover"/> : <View style={[ui.card, { minHeight: 160, justifyContent: 'center' }]}><Text style={[ui.copy, { textAlign: 'center' }]}>Choose a photo or video, or capture a new moment. Videos must be 15 seconds or shorter.</Text></View>}
     <Field label="Add a note" placeholder="A good little detour…" value={caption} onChangeText={setCaption} multiline editable={!busy}/>
     <View style={ui.card}><Text style={ui.label}>{point ? 'Location attached' : 'No location attached'}</Text>{point && <Text style={ui.copy}>{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</Text>}
-      <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Library photos never use your current location automatically. This button attaches where you are now.</Text></View>
+      {card_point && <Button title={`Use card location (${card_point.latitude.toFixed(4)}, ${card_point.longitude.toFixed(4)})`} secondary disabled={busy || loading} onPress={() => setPoint(card_point)}/>}
+      <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Choose the saved point location on this card, or fetch your current GPS position.</Text></View>
     {settings && <Button title="Open Settings" secondary disabled={busy} onPress={() => { void Linking.openSettings().catch(() => setMessage('Open your phone settings manually to change permissions.')); }}/>}
-    <Button title={memory_id ? 'Save changes' : 'Save to trip'} busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone. Photos and videos are not uploaded to a server yet. If storage is full, nothing is saved.</Text>
+    <Button title={memory_id ? 'Save changes' : 'Save to trip'} busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/>
+    {memory_id && <Button title="Delete memory" secondary disabled={busy || loading} onPress={() => Alert.alert('Delete this memory?', 'It will be removed from this trip.', [{ text: 'Keep', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeMemory(); } }])}/>}
+    <Text style={ui.small}>Saved on this phone. Photos and videos are not uploaded to a server yet. If storage is full, nothing is saved.</Text>
   </Page>;
 }

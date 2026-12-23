@@ -18,8 +18,9 @@ import {
   type FlashMode,
 } from 'expo-camera';
 import { Image } from 'expo-image';
+import * as Location from 'expo-location';
 import { useQuery } from '@powersync/react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalData } from '@/local/LocalDataProvider';
@@ -29,7 +30,7 @@ import { useProfile } from '@/profile/ProfileProvider';
 import { list_trips_sql, mapPowerSyncTrip, type PowerSyncTripRow } from '@/powersync/trips';
 import { createTripContentCard, createTripContentFile } from '@/powersync/trip-content';
 import { uploadTripContentFile } from '@/powersync/trip-content-upload';
-import { findActiveTrips } from './current-trip';
+import { useCurrentTrip } from './CurrentTripProvider';
 
 const max_video_seconds = 15;
 
@@ -50,31 +51,48 @@ export default function CameraScreen() {
   const [mic_permission, requestMicPermission] = useMicrophonePermissions();
   const [focused, setFocused] = useState(false);
 
+  const { trip_id: param_trip_id, mode: param_mode } = useLocalSearchParams<{
+    trip_id?: string;
+    mode?: 'picture' | 'video';
+  }>();
   const [facing, setFacing] = useState<CameraType>('back');
   const [flash, setFlash] = useState<FlashMode>('off');
-  const [mode, setMode] = useState<CameraMode>('picture');
+  const [mode, setMode] = useState<CameraMode>(param_mode === 'video' ? 'video' : 'picture');
   const [zoom, setZoom] = useState(0);
   const [recording, setRecording] = useState(false);
   const [recording_seconds, setRecordingSeconds] = useState(0);
   const [capturing, setCapturing] = useState(false);
   const [captured, setCaptured] = useState<CapturedMedia | null>(null);
 
-  const [selected_trip_id, setSelectedTripId] = useState<string | null>(null);
+  const [selected_trip_id, setSelectedTripId] = useState<string | null>(
+    param_trip_id || null,
+  );
   const [note, setNote] = useState('');
+  const [point, setPoint] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [location_error, setLocationError] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const { active_trips, reference_trip_id, selectReferenceTrip } = useCurrentTrip();
   const { data: trip_rows } = useQuery<PowerSyncTripRow>(list_trips_sql);
   const trips = useMemo(() => trip_rows.map(mapPowerSyncTrip), [trip_rows]);
-  const active_trips = useMemo(() => findActiveTrips(trips), [trips]);
 
-  // Default to the user's explicit selection, else the most recent active trip, else the first trip.
+  const can_go_back = Boolean(param_trip_id) || router.canGoBack();
+  // Default to the locked route trip_id when launched from a trip, else the user's explicit selection,
+  // else the persisted reference trip, else the most recent active trip, else the first trip.
   const effective_trip_id = useMemo(() => {
+    if (param_trip_id) {
+      return param_trip_id;
+    }
     if (selected_trip_id && trips.some((trip) => trip.id === selected_trip_id)) {
       return selected_trip_id;
     }
+    if (reference_trip_id) {
+      return reference_trip_id;
+    }
     return active_trips[0]?.id ?? trips[0]?.id ?? null;
-  }, [selected_trip_id, active_trips, trips]);
+  }, [param_trip_id, selected_trip_id, reference_trip_id, active_trips, trips]);
 
   useFocusEffect(
     useCallback(() => {
@@ -157,6 +175,84 @@ export default function CameraScreen() {
     }
   }
 
+  const fetchCurrentLocation = useCallback(async () => {
+    setLocating(true);
+    setLocationError('');
+    try {
+      let permission = await Location.getForegroundPermissionsAsync();
+      if (!permission.granted && permission.canAskAgain) {
+        permission = await Location.requestForegroundPermissionsAsync();
+      }
+      if (!permission.granted) {
+        setLocationError('Location access is off. You can still save without it.');
+        return;
+      }
+      const value = await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Could not get location. You can still save without it.')),
+            12000,
+          ),
+        ),
+      ]);
+      setPoint({ latitude: value.coords.latitude, longitude: value.coords.longitude });
+    } catch (failure) {
+      setLocationError(
+        failure instanceof Error
+          ? failure.message
+          : 'Could not get location. You can still save without it.',
+      );
+    } finally {
+      setLocating(false);
+    }
+  }, []);
+
+  // Automatically fetch location when the user finishes capturing media.
+  useEffect(() => {
+    if (!captured) return;
+    let active = true;
+    void (async () => {
+      try {
+        let permission = await Location.getForegroundPermissionsAsync();
+        if (!active) return;
+        setLocating(true);
+        setLocationError('');
+        if (!permission.granted && permission.canAskAgain) {
+          permission = await Location.requestForegroundPermissionsAsync();
+        }
+        if (!active) return;
+        if (!permission.granted) {
+          setLocationError('Location access is off. You can still save without it.');
+          return;
+        }
+        const value = await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error('Could not get location. You can still save without it.')),
+              12000,
+            ),
+          ),
+        ]);
+        if (!active) return;
+        setPoint({ latitude: value.coords.latitude, longitude: value.coords.longitude });
+      } catch (failure) {
+        if (!active) return;
+        setLocationError(
+          failure instanceof Error
+            ? failure.message
+            : 'Could not get location. You can still save without it.',
+        );
+      } finally {
+        if (active) setLocating(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [captured]);
+
   async function saveCapturedMedia() {
     if (!captured || saving) return;
     if (!effective_trip_id) {
@@ -185,8 +281,8 @@ export default function CameraScreen() {
           note: note.trim() || null,
           source: 'camera',
           captured_at: captured.captured_at,
-          latitude: null,
-          longitude: null,
+          latitude: point?.latitude ?? null,
+          longitude: point?.longitude ?? null,
         },
       });
       await createTripContentFile({
@@ -213,7 +309,13 @@ export default function CameraScreen() {
       added_file = null;
       setCaptured(null);
       setNote('');
-      router.push({ pathname: '/(main)/trip/[id]', params: { id: effective_trip_id } });
+      setPoint(null);
+      setLocationError('');
+      if (param_trip_id) {
+        router.back();
+      } else {
+        router.push({ pathname: '/(main)/trip/[id]', params: { id: effective_trip_id } });
+      }
     } catch (failure) {
       if (added_file) discardUncommittedPhoto(repo.scope, added_file);
       setError(saveErrorMessage(failure));
@@ -267,13 +369,25 @@ export default function CameraScreen() {
           <Pressable
             accessibilityRole="button"
             disabled={saving}
-            onPress={() => { setCaptured(null); setError(''); }}
+            onPress={() => { setCaptured(null); setPoint(null); setLocationError(''); setError(''); }}
             style={styles.pill_button}
           >
             <Text style={styles.pill_button_text}>Retake</Text>
           </Pressable>
           <Text style={styles.review_title}>{captured.is_video ? 'Video clip' : 'Photo'}</Text>
-          <View style={{ width: 68 }} />
+          {can_go_back ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel and go back"
+              disabled={saving}
+              onPress={() => { setCaptured(null); setPoint(null); setLocationError(''); setError(''); router.back(); }}
+              style={styles.pill_button}
+            >
+              <Text style={styles.pill_button_text}>Close</Text>
+            </Pressable>
+          ) : (
+            <View style={{ width: 68 }} />
+          )}
         </View>
 
         <View style={styles.review_media_wrap}>
@@ -290,34 +404,63 @@ export default function CameraScreen() {
         </View>
 
         <View style={styles.review_panel}>
-          <Text style={styles.section_label}>Save to trip</Text>
-          {trips.length === 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push('/(main)/create-trip')}
-              style={styles.trip_chip_active}
-            >
-              <Text style={styles.trip_chip_text_active}>＋ Create a trip first</Text>
-            </Pressable>
-          ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trip_chip_row}>
-              {trips.map((trip) => {
-                const selected = trip.id === effective_trip_id;
-                return (
+          {!param_trip_id && (
+            <>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.section_label}>Save to trip</Text>
+                {effective_trip_id && active_trips.some((trip) => trip.id === effective_trip_id) && (
                   <Pressable
-                    key={trip.id}
                     accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    onPress={() => setSelectedTripId(trip.id)}
-                    style={[styles.trip_chip, selected && styles.trip_chip_active]}
+                    onPress={() => {
+                      void selectReferenceTrip(
+                        effective_trip_id === reference_trip_id ? null : effective_trip_id,
+                      );
+                    }}
+                    style={[
+                      styles.trip_chip,
+                      effective_trip_id === reference_trip_id && styles.trip_chip_active,
+                    ]}
                   >
-                    <Text numberOfLines={1} style={[styles.trip_chip_text, selected && styles.trip_chip_text_active]}>
-                      {trip.name}
+                    <Text
+                      style={[
+                        styles.trip_chip_text,
+                        effective_trip_id === reference_trip_id && styles.trip_chip_text_active,
+                      ]}
+                    >
+                      {effective_trip_id === reference_trip_id ? '★ Reference trip' : 'Set as reference'}
                     </Text>
                   </Pressable>
-                );
-              })}
-            </ScrollView>
+                )}
+              </View>
+              {trips.length === 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push('/(main)/create-trip')}
+                  style={styles.trip_chip_active}
+                >
+                  <Text style={styles.trip_chip_text_active}>＋ Create a trip first</Text>
+                </Pressable>
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trip_chip_row}>
+                  {trips.map((trip) => {
+                    const selected = trip.id === effective_trip_id;
+                    return (
+                      <Pressable
+                        key={trip.id}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        onPress={() => setSelectedTripId(trip.id)}
+                        style={[styles.trip_chip, selected && styles.trip_chip_active]}
+                      >
+                        <Text numberOfLines={1} style={[styles.trip_chip_text, selected && styles.trip_chip_text_active]}>
+                          {trip.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              )}
+            </>
           )}
 
           <TextInput
@@ -328,6 +471,40 @@ export default function CameraScreen() {
             editable={!saving}
             style={styles.note_input}
           />
+
+          <View style={styles.location_row}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.location_label}>
+                {locating
+                  ? 'Getting location…'
+                  : point
+                    ? `📍 ${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`
+                    : 'No location attached'}
+              </Text>
+              {!!location_error && !point && (
+                <Text style={styles.location_hint}>{location_error}</Text>
+              )}
+            </View>
+            {point ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={saving}
+                onPress={() => setPoint(null)}
+                style={styles.location_pill}
+              >
+                <Text style={styles.location_pill_text}>Remove</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                disabled={saving || locating}
+                onPress={() => { void fetchCurrentLocation(); }}
+                style={styles.location_pill}
+              >
+                <Text style={styles.location_pill_text}>{locating ? 'Locating…' : 'Attach'}</Text>
+              </Pressable>
+            )}
+          </View>
 
           {!!error && <Text style={styles.error_text}>{error}</Text>}
 
@@ -363,6 +540,18 @@ export default function CameraScreen() {
       )}
 
       <View style={[styles.top_bar, { paddingTop: insets.top + 12 }]}>
+        {can_go_back && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            disabled={recording}
+            onPress={() => router.back()}
+            style={styles.control_pill}
+          >
+            <Text style={styles.control_text}>‹ Back</Text>
+          </Pressable>
+        )}
+
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Flash ${flash}`}
@@ -448,6 +637,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 18,
+    zIndex: 10,
+    elevation: 4,
   },
   control_pill: {
     paddingHorizontal: 14,
@@ -559,6 +750,42 @@ const styles = StyleSheet.create({
     borderColor: '#ded8ca',
     fontFamily: 'Nunito',
     fontSize: 14,
+    color: '#211644',
+  },
+  location_row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
+    backgroundColor: '#f8f7f1',
+    borderWidth: 1,
+    borderColor: '#ded8ca',
+  },
+  location_label: {
+    fontFamily: 'Nunito',
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#211644',
+  },
+  location_hint: {
+    fontFamily: 'Nunito',
+    fontSize: 11,
+    color: '#75658d',
+    marginTop: 2,
+  },
+  location_pill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: '#dfd2ff',
+  },
+  location_pill_text: {
+    fontFamily: 'Nunito',
+    fontSize: 12,
+    fontWeight: '800',
     color: '#211644',
   },
   error_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '700', color: '#dc2626' },

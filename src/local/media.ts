@@ -22,10 +22,67 @@ export function saveErrorMessage(error: unknown): string {
 }
 export function mediaDirectory(scope: string) { return new Directory(Paths.document, 'trip-media', encodeURIComponent(scope)); }
 export function mediaUri(scope: string, file_name: string) {
-    if (!/^[a-f0-9-]+\.(jpg|mp4|mov|m4v)$/i.test(file_name))
-        throw new Error('Invalid photo path.');
-    const file = new File(mediaDirectory(scope), file_name);
-    return file.exists ? file.uri : null;
+  if (!/^[a-f0-9-]+\.(jpg|mp4|mov|m4v)$/i.test(file_name))
+    throw new Error('Invalid photo path.');
+  const file = new File(mediaDirectory(scope), file_name);
+  return file.exists ? file.uri : null;
+}
+export interface MediaLocationPoint {
+    latitude: number;
+    longitude: number;
+}
+function parseExifCoordinate(value: unknown, ref: unknown): number | null {
+    let result: number | null = null;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        result = value;
+    } else if (typeof value === 'string') {
+        const trimmed = value.trim();
+        const as_number = Number(trimmed);
+        if (Number.isFinite(as_number)) {
+            result = as_number;
+        } else {
+            // Handle EXIF rational DMS format like "37/1,46/1,2988/100"
+            const parts = trimmed.split(',').map(part => {
+                const [num, den] = part.trim().split('/').map(Number);
+                if (!Number.isFinite(num)) return NaN;
+                return den !== undefined ? (den === 0 ? NaN : num / den) : num;
+            });
+            if (parts.length === 3 && parts.every(Number.isFinite)) {
+                result = parts[0] + parts[1] / 60 + parts[2] / 3600;
+            }
+        }
+    } else if (Array.isArray(value) && value.length === 3) {
+        const [d, m, s] = value.map(Number);
+        if (Number.isFinite(d) && Number.isFinite(m) && Number.isFinite(s)) {
+            result = d + m / 60 + s / 3600;
+        }
+    }
+    if (result === null || !Number.isFinite(result)) return null;
+    if (typeof ref === 'string') {
+        const upper = ref.trim().toUpperCase();
+        if (upper === 'S' || upper === 'W') {
+            result = -Math.abs(result);
+        }
+    }
+    return result;
+}
+/**
+ * Extracts GPS coordinates from an ImagePickerAsset's EXIF metadata when present.
+ */
+export function extractAssetLocation(asset: ImagePickerAsset): MediaLocationPoint | null {
+    const exif = asset.exif;
+    if (!exif || typeof exif !== 'object') return null;
+    const latitude = parseExifCoordinate(exif.GPSLatitude, exif.GPSLatitudeRef);
+    const longitude = parseExifCoordinate(exif.GPSLongitude, exif.GPSLongitudeRef);
+    if (
+        latitude === null ||
+        longitude === null ||
+        Math.abs(latitude) > 90 ||
+        Math.abs(longitude) > 180
+    ) {
+        return null;
+    }
+    return { latitude, longitude };
 }
 export async function chooseTripMedia(source: 'library' | 'camera', media_type: 'images' | 'videos'): Promise<ImagePickerAsset | null> {
     let result: ImagePicker.ImagePickerResult;
@@ -40,7 +97,7 @@ export async function chooseTripMedia(source: 'library' | 'camera', media_type: 
     }
     else {
         // The OS photo picker grants access only to selected images; no full-library permission is required.
-        result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: [media_type], quality: 1, allowsEditing: false, allowsMultipleSelection: false });
+        result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: [media_type], quality: 1, allowsEditing: false, allowsMultipleSelection: false, exif: true });
     }
     if (result.canceled) return null;
     const asset = result.assets[0] ?? null;

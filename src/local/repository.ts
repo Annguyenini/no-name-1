@@ -58,6 +58,16 @@ export interface TripInvite {
     trip_id: string;
     username: string;
 }
+export interface TrackPoint {
+    id: string;
+    trip_id: string;
+    latitude: number;
+    longitude: number;
+    accuracy: number | null;
+    altitude: number | null;
+    speed: number | null;
+    recorded_at: string;
+}
 export interface PendingWrite {
     id: string;
     entity_type: string;
@@ -84,6 +94,9 @@ CREATE TABLE IF NOT EXISTS friend_requests(scope TEXT NOT NULL,id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS notices(scope TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,trip_id TEXT,created_at TEXT NOT NULL,read_at TEXT,PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS outbox(scope TEXT NOT NULL,id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,operation TEXT NOT NULL,local_version INTEGER NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(scope,id),UNIQUE(scope,entity_type,entity_id,local_version));
 CREATE TABLE IF NOT EXISTS photo_drafts(scope TEXT PRIMARY KEY,trip_id TEXT NOT NULL,memory_id TEXT,source TEXT NOT NULL,caption TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_settings(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(scope,key));
+CREATE TABLE IF NOT EXISTS track_points(scope TEXT NOT NULL,id TEXT NOT NULL,trip_id TEXT NOT NULL,latitude REAL NOT NULL,longitude REAL NOT NULL,accuracy REAL,altitude REAL,speed REAL,recorded_at TEXT NOT NULL,PRIMARY KEY(scope,id));
+CREATE INDEX IF NOT EXISTS track_points_by_trip ON track_points(scope,trip_id,recorded_at);
 CREATE INDEX IF NOT EXISTS memories_by_trip ON memories(scope,trip_id,deleted_at);
 CREATE INDEX IF NOT EXISTS outbox_by_account ON outbox(scope,created_at);
 PRAGMA user_version = 1;
@@ -281,6 +294,28 @@ export class TripRepository {
     rememberPicker(draft: PhotoDraft) { return this.write(tx => tx.runAsync('INSERT INTO photo_drafts(scope,trip_id,memory_id,source,caption) VALUES(?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET trip_id=excluded.trip_id,memory_id=excluded.memory_id,source=excluded.source,caption=excluded.caption', this.scope, draft.trip_id, draft.memory_id, draft.source, draft.caption)); }
     getPickerDraft() { return this.db.getFirstAsync<PhotoDraft>('SELECT * FROM photo_drafts WHERE scope=?', this.scope); }
     clearPickerDraft() { return this.write(tx => tx.runAsync('DELETE FROM photo_drafts WHERE scope=?', this.scope)); }
+    async getSetting(key: string): Promise<string | null> {
+        const row = await this.db.getFirstAsync<{ value: string | null }>('SELECT value FROM user_settings WHERE scope=? AND key=?', this.scope, key);
+        return row?.value ?? null;
+    }
+    setSetting(key: string, value: string | null) {
+        if (value === null) {
+            return this.deleteSetting(key);
+        }
+        return this.write(tx => tx.runAsync('INSERT INTO user_settings(scope,key,value,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at', this.scope, key, value, this.now()));
+    }
+    deleteSetting(key: string) {
+        return this.write(tx => tx.runAsync('DELETE FROM user_settings WHERE scope=? AND key=?', this.scope, key));
+    }
+    addTrackPoint(point: TrackPoint) {
+        return this.write(tx => tx.runAsync('INSERT INTO track_points(scope,id,trip_id,latitude,longitude,accuracy,altitude,speed,recorded_at) VALUES(?,?,?,?,?,?,?,?,?)', this.scope, point.id, point.trip_id, point.latitude, point.longitude, point.accuracy, point.altitude, point.speed, point.recorded_at));
+    }
+    listTrackPoints(trip_id: string) {
+        return this.db.getAllAsync<TrackPoint>('SELECT id,trip_id,latitude,longitude,accuracy,altitude,speed,recorded_at FROM track_points WHERE scope=? AND trip_id=? ORDER BY recorded_at ASC', this.scope, trip_id);
+    }
+    clearTrackPoints(trip_id: string) {
+        return this.write(tx => tx.runAsync('DELETE FROM track_points WHERE scope=? AND trip_id=?', this.scope, trip_id));
+    }
     async referencedFiles() {
         const rows = await this.db.getAllAsync<{
             file_name: string;

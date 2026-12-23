@@ -22,6 +22,28 @@ function assertUuid(value: string, label: string): string {
   return trimmed;
 }
 
+function parseSignedUrlResponse(value: unknown): string {
+  if (typeof value === 'object' && value !== null) {
+    const candidate =
+      'url' in value && typeof value.url === 'string'
+        ? value.url
+        : 'signed_url' in value && typeof value.signed_url === 'string'
+          ? value.signed_url
+          : null;
+    if (candidate) {
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return candidate;
+        }
+      } catch {
+        // Avoid logging signed URLs.
+      }
+    }
+  }
+  throw new TripCoverApiError('The server returned an invalid trip cover signed URL.');
+}
+
 function parseUploadUrlResponse(value: unknown): TripCoverUploadUrlResponse {
   if (
     typeof value === 'object' &&
@@ -45,6 +67,18 @@ function parseUploadUrlResponse(value: unknown): TripCoverUploadUrlResponse {
 }
 
 export const trip_cover_api = {
+  async getCoverAccessUrl(
+    trip_id: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const valid_trip_id = assertUuid(trip_id, 'trip');
+    const data = await request<unknown>(
+      `/trip/cover/${encodeURIComponent(valid_trip_id)}`,
+      { method: 'GET', authenticated: true, signal },
+    );
+    return parseSignedUrlResponse(data);
+  },
+
   async getCoverUploadUrl(
     trip_id: string,
     signal?: AbortSignal,

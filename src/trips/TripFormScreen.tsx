@@ -11,6 +11,7 @@ import {
   updatePowerSyncTrip,
 } from '@/powersync/trips';
 import {
+  downloadTripCover,
   getLocalTripCoverUri,
   saveLocalTripCover,
   uploadTripCover,
@@ -42,7 +43,13 @@ export default function TripFormScreen() {
             setName(trip.name);
             setStartDate(parseTripDateTime(trip.start_date));
             setEndDate(parseTripDateTime(trip.end_date, true));
-            setCoverUri(getLocalTripCoverUri(repo.scope, id));
+            const local_cover = getLocalTripCoverUri(repo.scope, id);
+            setCoverUri(local_cover);
+            if (!local_cover && trip.image_cover_key) {
+                void downloadTripCover(repo.scope, id)
+                    .then(uri => { if (active) setCoverUri(uri); })
+                    .catch(() => { /* Keep empty cover preview when offline or unavailable. */ });
+            }
         }).catch(() => {
             if (active) setError('Unable to open this trip.');
         }).finally(() => {
