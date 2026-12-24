@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Linking, Text, View } from 'react-native';
+import { Alert, Image, Linking, Platform, Text, Vibration, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
@@ -36,6 +36,8 @@ export default function MemoryEditorScreen() {
     const { profile } = useProfile();
     const owner_id = profile?.id || repo.user_id;
     const [new_id] = useState(() => randomUUID());
+    const [source_menu, setSourceMenu] = useState<'library' | 'camera' | null>(null);
+    const [trip_name, setTripName] = useState('');
     const [uri, setUri] = useState<string | null>(null);
     const [existing_file, setExistingFile] = useState<string | null>(null);
     const [existing_file_id, setExistingFileId] = useState<string | null>(null);
@@ -64,6 +66,7 @@ export default function MemoryEditorScreen() {
                 const trip = await getPowerSyncTrip(trip_id);
                 if (!trip)
                     throw new Error('This trip is no longer available.');
+                if (active) setTripName(trip.name);
                 if (memory_id) {
                     const card = await getTripContentCard(memory_id);
                     if (!card || card.owner_id !== owner_id || card.trip_id !== trip_id)
@@ -297,8 +300,10 @@ export default function MemoryEditorScreen() {
             }
             await repo.clearPickerDraft().catch(() => {});
             added_file = null;
-            if (mounted.current)
+            if (mounted.current) {
+                if (Platform.OS === 'android') Vibration.vibrate(8);
                 router.back();
+            }
         }
         catch (failure) {
             if (added_file)
@@ -333,7 +338,11 @@ export default function MemoryEditorScreen() {
                 setBusy(false);
         }
     }
-    return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View><View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'picture' } })}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'video' } })}/></View></View>
+    return <Page title={memory_id ? 'Edit memory' : 'New memory'} back footer={<Button title={memory_id ? 'Save changes' : 'Save to trip'} busyTitle="Saving…" busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/>}><Feedback text={message}/>
+    <View style={ui.card}><Text style={ui.small}>Save to</Text><Text style={ui.title}>{trip_name || 'This trip'}</Text></View>
+    <View style={ui.row}><View style={{ flex: 1 }}><Button title="Photo library" secondary={source_menu !== 'library'} disabled={busy || loading} onPress={() => setSourceMenu(source_menu === 'library' ? null : 'library')}/></View><View style={{ flex: 1 }}><Button title="Camera" secondary={source_menu !== 'camera'} disabled={busy || loading} onPress={() => setSourceMenu(source_menu === 'camera' ? null : 'camera')}/></View></View>
+    {source_menu === 'library' && (<View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View>)}
+    {source_menu === 'camera' && (<View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'picture' } })}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'video' } })}/></View></View>)}
     {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 250, borderRadius: 24 }}/> : <Image accessibilityLabel="Selected photo preview" source={{ uri }} style={{ width: '100%', height: 250, borderRadius: 24 }} resizeMode="cover"/> : <View style={[ui.card, { minHeight: 160, justifyContent: 'center' }]}><Text style={[ui.copy, { textAlign: 'center' }]}>Choose a photo or video, or capture a new moment. Videos must be 15 seconds or shorter.</Text></View>}
     <Field label="Add a note" placeholder="A good little detour…" value={caption} onChangeText={setCaption} multiline editable={!busy}/>
     <TripDateTimeField
@@ -355,8 +364,8 @@ export default function MemoryEditorScreen() {
       {card_point && <Button title={`Use card location (${card_point.latitude.toFixed(4)}, ${card_point.longitude.toFixed(4)})`} secondary disabled={busy || loading} onPress={() => setPoint(card_point)}/>}
       <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Choose the saved point location on this card, or fetch your current GPS position.</Text></View>
     {settings && <Button title="Open Settings" secondary disabled={busy} onPress={() => { void Linking.openSettings().catch(() => setMessage('Open your phone settings manually to change permissions.')); }}/>}
-    <Button title={memory_id ? 'Save changes' : 'Save to trip'} busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/>
+
     {memory_id && <Button title="Delete memory" secondary disabled={busy || loading} onPress={() => Alert.alert('Delete this memory?', 'It will be removed from this trip.', [{ text: 'Keep', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeMemory(); } }])}/>}
-    <Text style={ui.small}>Saved on this phone. Photos and videos are not uploaded to a server yet. If storage is full, nothing is saved.</Text>
+    <Text style={ui.small}>Saved to your phone first. Upload continues in the background. If storage is full, saving is canceled.</Text>
   </Page>;
 }

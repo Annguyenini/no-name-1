@@ -112,6 +112,6 @@ export default function TripFormScreen() {
       <Button title={cover_uri ? 'Change cover photo' : 'Choose cover photo'} secondary disabled={busy || loading} onPress={() => { void pickCover(); }} />
     </View>
     <View style={ui.card}><Text style={ui.label}>Trip dates · optional</Text><TripDateTimeField label="Starts" value={start_date} onChange={setStartDate} disabled={busy || loading}/><TripDateTimeField label="Ends" value={end_date} onChange={setEndDate} disabled={busy || loading}/><Text style={ui.small}>Choose the local date and time for each end of your trip.</Text></View>
-    <Text style={ui.copy}>🔒 Only you until shared</Text><Button title={id ? 'Save changes' : 'Create trip'} busy={busy} disabled={loading} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone first. If storage is full, the save is canceled.</Text>
+    <Text style={ui.copy}>🔒 Only you until shared</Text><Button title={id ? 'Save changes' : 'Create trip'} busyTitle="Saving…" busy={busy} disabled={loading} onPress={() => { void save(); }}/><Text style={ui.small}>Saved on this phone first. If storage is full, the save is canceled.</Text>
   </Page>;
 }

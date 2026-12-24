@@ -1,5 +1,7 @@
+import { MotionPressable as Pressable, MotionPanel } from '@/features/MotionPressable';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Modal, Pressable, Text, View } from 'react-native';
+import { Alert, Modal, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { useQuery } from '@powersync/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -21,7 +23,7 @@ import {
   type PowerSyncTripContentCardRow,
   type PowerSyncTripContentFileRow,
 } from '@/powersync/trip-content';
-import { getTripContentFileAccessUrl } from '@/powersync/trip-content-upload';
+import { uploadTripContentFile, getTripContentFileAccessUrl } from '@/powersync/trip-content-upload';
 import {
   downloadTripContentFile,
   getLocalTripContentFileUri,
@@ -30,7 +32,6 @@ import {
 import { useProfile } from '@/profile/ProfileProvider';
 import { useLocalQuery } from '@/features/use-local-query';
 import { Button, Empty, Feedback, Page, ui } from '@/features/ui';
-import TripMap from './TripMap';
 import { TripSummaryCard } from './TripSummaryCard';
 import { buildTripSummary, type TripSummaryPoint } from './trip-summary';
 import { formatTripDateTime } from './trip-date-time';
@@ -46,6 +47,11 @@ export default function TripDetailScreen() {
   const [now_ms] = useState(() => Date.now());
   const owner_id = profile?.id || repo.user_id;
   const [message, setMessage] = useState('');
+  const [viewer, setViewer] = useState<{ uri: string; memory_id: string; editable: boolean } | null>(null);
+  const [summary_open, setSummaryOpen] = useState(false);
+  const [retrying_ids, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [upload_errors, setUploadErrors] = useState<Record<string, string>>({});
+  const retry_locks = useRef(new Set<string>());
   const { data: trip_rows, isLoading: trip_loading, error: trip_error } = useQuery<PowerSyncTripRow>(
     'SELECT id, image_cover_key, created_time, ended_time, trip_name, privacy FROM trip WHERE id = ?',
     [id],
@@ -311,7 +317,24 @@ export default function TripDetailScreen() {
             setDownloadAllProgress(null);
         }
     }
-    async function removeTrip() { try {
+    async function retryUpload(file: ReturnType<typeof mapTripContentFile>) {
+    if (retry_locks.current.has(file.id)) return;
+    retry_locks.current.add(file.id);
+    setRetryingIds(prev => ({ ...prev, [file.id]: true }));
+    setUploadErrors(prev => ({ ...prev, [file.id]: '' }));
+    try {
+      const local_uri = getLocalTripContentFileUri(repo.scope, file);
+      if (!local_uri) throw new Error('The local copy is not available on this phone.');
+      await uploadTripContentFile({ trip_id: id, file_id: file.id, local_uri, content_type: file.mime_type });
+      setMessage('Upload confirmed by the server.');
+    } catch (failure) {
+      setUploadErrors(prev => ({ ...prev, [file.id]: saveErrorMessage(failure) }));
+    } finally {
+      retry_locks.current.delete(file.id);
+      setRetryingIds(prev => ({ ...prev, [file.id]: false }));
+    }
+  }
+  async function removeTrip() { try {
         await deletePowerSyncTrip(id);
         router.replace('/(main)/(tabs)/trips');
     }
@@ -346,10 +369,11 @@ export default function TripDetailScreen() {
             { text: 'Delete', style: 'destructive', onPress: () => { void deleteTripContentCard(memory_id).catch(failure => setMessage(saveErrorMessage(failure))); } },
         ]);
     }
-    return <Page title={data.trip?.name ?? 'Your trip'} back><Feedback text={error || message}/>
+    return <Page title={data.trip?.name ?? 'Your trip'} back footer={data.trip ? <Button title="＋ Add memory" onPress={() => router.push({ pathname: '/(main)/memory', params: { trip_id: id } })}/> : undefined}><Feedback text={error || message}/>
     {!loading && !data.trip ? <Empty symbol="⌖" title="Trip not available" body="This trip may have been deleted or belongs to another account."/> : data.trip && <>
       {/*<TripMap memories={data.memories} scope={repo.scope} onMemory={editMemory}/><Text style={ui.small}>Only you have access. {data.invites.length ? `${data.invites.length} invitation drafts have not been sent.` : 'No members have been invited.'}</Text>*/}
-      <TripSummaryCard summary={trip_summary}/>
+      <View style={[ui.row, { justifyContent: 'space-between' }]}><Text style={ui.label}>Trip journal</Text><Button title={summary_open ? 'Hide summary' : 'Trip summary'} secondary onPress={() => setSummaryOpen(value => !value)}/></View>
+      {summary_open && <MotionPanel><TripSummaryCard summary={trip_summary}/></MotionPanel>}
       {trip_summary.geotagged_count >= 2 && (
         <Button
           title="▶ Replay trip in 3D (beta)"
@@ -443,46 +467,25 @@ export default function TripDetailScreen() {
                 const can_download = !entry?.url && !!file && isTripContentFileAvailableRemotely(file);
                 const is_downloading = !!file && !!downloading_ids[file.id];
                 const display_time = memory.captured_at ?? memory.created_at;
-                return <View key={memory.id} style={[ui.card, { padding: 10 }]}>
-        <View style={[ui.row, { alignItems: 'center', gap: 10 }]}>
-          {uri ? is_video ? (
-            <TripVideo uri={uri} style={{ width: 84, height: 84, borderRadius: 14 }}/>
-          ) : (
-            <Pressable accessibilityRole="button" accessibilityLabel="View or edit photo" onPress={() => editMemory(memory.id)}>
-              <Image accessibilityLabel="Trip memory photo" source={{ uri, cacheKey: file?.storage_key || file?.id || memory.id }} cachePolicy="memory-disk" contentFit="cover" style={{ width: 84, height: 84, borderRadius: 14 }}/>
-            </Pressable>
-          ) : file ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="View or edit memory"
-              onPress={() => editMemory(memory.id)}
-              style={{ width: 84, height: 84, borderRadius: 14, backgroundColor: '#dfd2ff', alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Text style={ui.small}>
-                {can_download && !failed_remote_ids[file.id] ? 'Loading…' : 'No file'}
-              </Text>
-            </Pressable>
-          ) : null}
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text numberOfLines={2} style={ui.label}>{memory.caption.trim() || (profile?.display_name || profile?.username || 'Memory')}</Text>
-            <Text numberOfLines={1} style={ui.small}>{display_time ? new Date(display_time).toLocaleString() : 'Just now'} · {memory.source === 'camera' ? 'Camera' : 'Library'}</Text>
-            <Text numberOfLines={1} style={ui.small}>
-              {memory.latitude === null ? 'No location' : `${memory.latitude.toFixed(4)}, ${memory.longitude!.toFixed(4)}`}
-              {' · '}
-              {is_downloading ? (
-                'Downloading…'
-              ) : file && !entry?.url ? (
-                <Text style={{ color: '#92400e', fontWeight: '700' }}>Not local</Text>
-              ) : memory.upload_status === 'completed' ? (
-                'Saved'
-              ) : (
-                'Syncing'
-              )}
-            </Text>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Memory actions" onPress={() => memoryMenu(memory, file, can_download)} style={ui.icon}><Text style={ui.title}>⋮</Text></Pressable>
-        </View>
-      </View>;
+                const upload_confirmed = file?.upload_status === 'completed' && !!file.storage_key;
+        const upload_failed = file?.upload_status === 'failed';
+        const local_available = !!entry?.url;
+        return <View key={memory.id} style={[ui.card, { padding: 10, gap: 12 }]}>
+          {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 210, borderRadius: 16 }}/>
+            : <Pressable accessibilityRole="button" accessibilityLabel="View photo full screen" onPress={() => setViewer({ uri, memory_id: memory.id, editable: memory.owner_id === owner_id })}><Image accessibilityLabel="Trip memory photo" source={{ uri, cacheKey: file?.storage_key || file?.id || memory.id }} cachePolicy="memory-disk" contentFit="cover" style={{ width: '100%', height: 210, borderRadius: 16 }}/></Pressable>
+            : file ? <Pressable accessibilityRole="button" accessibilityLabel="View or edit memory" onPress={() => editMemory(memory.id)} style={{ minHeight: 130, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: '#e7defb' }}><Text style={ui.copy}>{is_downloading ? 'Downloading…' : can_download && !failed_remote_ids[file.id] ? 'Loading…' : 'Media is not on this phone yet'}</Text></Pressable> : null}
+          <View style={[ui.row, { paddingHorizontal: 5 }]}><View style={{ flex: 1, gap: 5 }}>
+            <Text style={ui.title}>{memory.caption.trim() || (profile?.display_name || profile?.username || 'Memory')}</Text>
+            <Text style={ui.small}>{display_time ? new Date(display_time).toLocaleString() : 'Just now'} · {memory.source === 'camera' ? 'Camera' : 'Library'}</Text>
+            {memory.latitude !== null && <Text style={ui.small}>⌖ {memory.latitude.toFixed(4)}, {memory.longitude!.toFixed(4)}</Text>}
+          </View><Pressable accessibilityRole="button" accessibilityLabel="Memory actions" onPress={() => memoryMenu(memory, file, can_download)} style={ui.icon}><Text style={ui.title}>⋮</Text></Pressable></View>
+          {file && <View style={{ padding: 12, borderRadius: 14, gap: 8, backgroundColor: upload_failed ? '#fff0e9' : '#f2edfa' }}>
+            <Text accessibilityLiveRegion="polite" style={ui.label}>{is_downloading ? 'Downloading…' : retrying_ids[file.id] ? 'Uploading…' : upload_confirmed ? '✓ Upload confirmed' : upload_failed ? 'Upload needs attention' : 'Upload pending'}</Text>
+            <Text style={ui.small}>{local_available ? 'Saved on this phone.' : upload_confirmed ? 'Available from the server.' : 'Local copy unavailable on this phone.'}</Text>
+            {!!upload_errors[file.id] && <Feedback text={upload_errors[file.id]}/>}
+            {upload_failed && local_available && memory.owner_id === owner_id && <Button title="Retry upload" busyTitle="Uploading…" busy={!!retrying_ids[file.id]} onPress={() => { void retryUpload(file); }}/>}
+          </View>}
+        </View>;
               })}
             </View>
           );
@@ -509,7 +512,6 @@ export default function TripDetailScreen() {
           ))}
         </View>
       )}
-      <Button title="＋ Add memory" onPress={() => router.push({ pathname: '/(main)/memory', params: { trip_id: id } })}/>
       {(!data.trip.end_date || Date.parse(data.trip.end_date) > now_ms) && (
         <Button
           title="End trip"
@@ -522,8 +524,15 @@ export default function TripDetailScreen() {
       )}
       <Button title="Edit trip details" secondary onPress={() => router.push({ pathname: '/(main)/create-trip', params: { id } })}/>
       {data.invites.length > 0 && <View style={ui.card}><Text style={ui.label}>Invitations · not sent</Text>{data.invites.map(invite => <Text style={ui.copy} key={invite.id}>@{invite.username}</Text>)}</View>}
-      <Button title="Delete trip" secondary onPress={() => Alert.alert('Delete this trip?', 'It will be hidden on this phone. Pending files are retained until synchronization rules are connected.', [{ text: 'Keep trip', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeTrip(); } }])}/>
+      <Button title="Delete trip" secondary onPress={() => Alert.alert('Delete this trip?', 'This removes the trip and queues the change for sync. Check any pending uploads before continuing.', [{ text: 'Keep trip', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeTrip(); } }])}/>
     </>}
+    <Modal visible={!!viewer} animationType="fade" onRequestClose={() => setViewer(null)}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#253348' }}>
+        <View style={{ alignItems: 'flex-end', padding: 12 }}><Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={() => setViewer(null)} style={[ui.icon, { backgroundColor: '#fffdfa', borderRadius: 24 }]}><Text style={ui.label}>✕</Text></Pressable></View>
+        {!!viewer && <MotionPanel style={{ flex: 1 }}><Image source={{ uri: viewer.uri }} contentFit="contain" style={{ width: '100%', height: '100%' }}/></MotionPanel>}
+        {viewer?.editable && <Button title="Edit memory" secondary onPress={() => { const memory_id = viewer.memory_id; setViewer(null); editMemory(memory_id); }}/>}
+      </SafeAreaView>
+    </Modal>
     <Modal visible={!!menu_target} transparent animationType="fade" onRequestClose={() => setMenuTarget(null)}>
       <Pressable style={{ flex: 1, backgroundColor: 'rgba(33, 22, 68, 0.35)', justifyContent: 'center', padding: 24 }} onPress={() => setMenuTarget(null)}>
         <Pressable style={[ui.card, { gap: 10 }]} onPress={() => {}}>

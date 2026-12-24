@@ -1,8 +1,12 @@
+import { MotionPressable as Pressable } from '@/features/MotionPressable';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
-  Pressable,
+
+  KeyboardAvoidingView,
+  Platform,
+  Vibration,
   ScrollView,
   StyleSheet,
   Text,
@@ -307,6 +311,7 @@ export default function CameraScreen() {
       });
 
       added_file = null;
+      if (Platform.OS === 'android') Vibration.vibrate(8);
       setCaptured(null);
       setNote('');
       setPoint(null);
@@ -364,7 +369,7 @@ export default function CameraScreen() {
   // Post-capture review screen with trip selector.
   if (captured) {
     return (
-      <View style={[styles.review_screen, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.review_screen, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
         <View style={styles.review_header}>
           <Pressable
             accessibilityRole="button"
@@ -374,7 +379,7 @@ export default function CameraScreen() {
           >
             <Text style={styles.pill_button_text}>Retake</Text>
           </Pressable>
-          <Text style={styles.review_title}>{captured.is_video ? 'Video clip' : 'Photo'}</Text>
+          <Text style={styles.review_title}>Review capture</Text>
           {can_go_back ? (
             <Pressable
               accessibilityRole="button"
@@ -403,7 +408,8 @@ export default function CameraScreen() {
           )}
         </View>
 
-        <View style={styles.review_panel}>
+        <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.review_panel}>
+          <View style={styles.destination_row}><Text style={styles.section_label}>Save to</Text><Text numberOfLines={2} style={styles.destination_name}>{trips.find(trip => trip.id === effective_trip_id)?.name ?? 'Choose a trip below'}</Text></View>
           {!param_trip_id && (
             <>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -427,7 +433,7 @@ export default function CameraScreen() {
                         effective_trip_id === reference_trip_id && styles.trip_chip_text_active,
                       ]}
                     >
-                      {effective_trip_id === reference_trip_id ? '★ Reference trip' : 'Set as reference'}
+                      {effective_trip_id === reference_trip_id ? '★ Default trip' : 'Use as default'}
                     </Text>
                   </Pressable>
                 )}
@@ -467,7 +473,7 @@ export default function CameraScreen() {
             value={note}
             onChangeText={setNote}
             placeholder="Add a note (optional)"
-            placeholderTextColor="#75658d"
+            placeholderTextColor="#596377"
             editable={!saving}
             style={styles.note_input}
           />
@@ -508,20 +514,14 @@ export default function CameraScreen() {
 
           {!!error && <Text style={styles.error_text}>{error}</Text>}
 
-          <Pressable
-            accessibilityRole="button"
-            disabled={saving || !effective_trip_id}
-            onPress={() => { void saveCapturedMedia(); }}
-            style={[styles.primary_button, (saving || !effective_trip_id) && styles.button_disabled]}
-          >
-            {saving ? (
-              <ActivityIndicator color="#211644" />
-            ) : (
-              <Text style={styles.primary_button_text}>Save to trip</Text>
-            )}
+          <Pressable accessibilityRole="button" accessibilityState={{ disabled: saving || !effective_trip_id, busy: saving }} disabled={saving || !effective_trip_id}
+            onPress={() => { void saveCapturedMedia(); }} style={[styles.primary_button, (saving || !effective_trip_id) && styles.button_disabled]}>
+            <ActivityIndicator animating={saving} color="#253348" style={{ position: 'absolute', left: 18, opacity: saving ? 1 : 0 }} />
+            <Text style={styles.primary_button_text}>{saving ? 'Saving…' : 'Save memory'}</Text>
           </Pressable>
-        </View>
-      </View>
+          <Text style={[styles.location_hint, { textAlign: 'center' }]}>Saved to your phone first · uploads in the background</Text>
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -675,7 +675,7 @@ const styles = StyleSheet.create({
   },
   mode_pill_active: { backgroundColor: '#ffe36b' },
   mode_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#fffdf9' },
-  mode_text_active: { color: '#211644' },
+  mode_text_active: { color: '#253348' },
   shutter_outer: {
     width: 78,
     height: 78,
@@ -701,33 +701,35 @@ const styles = StyleSheet.create({
   },
   permission_screen: {
     flex: 1,
-    backgroundColor: '#fff1db',
+    backgroundColor: '#fff6e9',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 28,
     gap: 14,
   },
-  permission_title: { fontFamily: 'Nunito', fontSize: 24, fontWeight: '900', color: '#211644' },
-  permission_body: { fontFamily: 'Nunito', fontSize: 15, color: '#75658d', textAlign: 'center', lineHeight: 22 },
+  permission_title: { fontFamily: 'Nunito', fontSize: 24, fontWeight: '900', color: '#253348' },
+  permission_body: { fontFamily: 'Nunito', fontSize: 15, color: '#596377', textAlign: 'center', lineHeight: 22 },
   primary_button: {
-    minHeight: 48,
+    minHeight: 52,
     paddingHorizontal: 22,
-    borderRadius: 24,
+    borderRadius: 17,
     backgroundColor: '#ffe36b',
     alignItems: 'center',
     justifyContent: 'center',
   },
   button_disabled: { opacity: 0.5 },
-  primary_button_text: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '900', color: '#211644' },
-  review_screen: { flex: 1, backgroundColor: '#fff1db', paddingHorizontal: 18, gap: 12 },
+  primary_button_text: { fontFamily: 'Nunito', fontSize: 16, fontWeight: '900', color: '#253348' },
+  destination_row: { minHeight: 48, padding: 12, borderRadius: 15, backgroundColor: '#e7defb', gap: 4 },
+  destination_name: { fontFamily: 'Nunito', fontWeight: '900', fontSize: 16, color: '#253348' },
+  review_screen: { flex: 1, backgroundColor: '#fff6e9', paddingHorizontal: 18, gap: 12 },
   review_header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  review_title: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#211644' },
+  review_title: { fontFamily: 'Nunito', fontSize: 18, fontWeight: '900', color: '#253348' },
   pill_button: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, backgroundColor: '#fffdf9' },
-  pill_button_text: { fontFamily: 'Nunito', fontSize: 14, fontWeight: '800', color: '#211644' },
-  review_media_wrap: { flex: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: '#111015' },
+  pill_button_text: { fontFamily: 'Nunito', fontSize: 14, fontWeight: '800', color: '#253348' },
+  review_media_wrap: { flex: 1, minHeight: 140, borderRadius: 24, overflow: 'hidden', backgroundColor: '#111015' },
   review_media: { width: '100%', height: '100%' },
   review_panel: { gap: 10, padding: 14, borderRadius: 22, backgroundColor: '#fffdf9' },
-  section_label: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#75658d' },
+  section_label: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#596377' },
   trip_chip_row: { gap: 8 },
   trip_chip: {
     maxWidth: 180,
@@ -739,8 +741,8 @@ const styles = StyleSheet.create({
     borderColor: '#ded8ca',
   },
   trip_chip_active: { backgroundColor: '#ffe36b', borderColor: '#ffe36b' },
-  trip_chip_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#211644' },
-  trip_chip_text_active: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '900', color: '#211644' },
+  trip_chip_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '800', color: '#253348' },
+  trip_chip_text_active: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '900', color: '#253348' },
   note_input: {
     minHeight: 44,
     paddingHorizontal: 14,
@@ -750,7 +752,7 @@ const styles = StyleSheet.create({
     borderColor: '#ded8ca',
     fontFamily: 'Nunito',
     fontSize: 14,
-    color: '#211644',
+    color: '#253348',
   },
   location_row: {
     flexDirection: 'row',
@@ -768,25 +770,25 @@ const styles = StyleSheet.create({
     fontFamily: 'Nunito',
     fontSize: 13,
     fontWeight: '700',
-    color: '#211644',
+    color: '#253348',
   },
   location_hint: {
     fontFamily: 'Nunito',
     fontSize: 11,
-    color: '#75658d',
+    color: '#596377',
     marginTop: 2,
   },
   location_pill: {
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
-    backgroundColor: '#dfd2ff',
+    backgroundColor: '#e7defb',
   },
   location_pill_text: {
     fontFamily: 'Nunito',
     fontSize: 12,
     fontWeight: '800',
-    color: '#211644',
+    color: '#253348',
   },
   error_text: { fontFamily: 'Nunito', fontSize: 13, fontWeight: '700', color: '#dc2626' },
 });

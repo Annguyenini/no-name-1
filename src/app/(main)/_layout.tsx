@@ -8,7 +8,7 @@ export default function MainLayout() {
     <LocalDataProvider>
       <CurrentTripProvider>
         <LocationTrackingProvider>
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#fff1db' } }} />
+          <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right', contentStyle: { backgroundColor: '#fff6e9' } }} />
         </LocationTrackingProvider>
       </CurrentTripProvider>
     </LocalDataProvider>
