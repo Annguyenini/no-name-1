@@ -1,3 +1,5 @@
+import type { RouteTimeline } from './geo-math';
+
 export type Coordinate = [longitude: number, latitude: number];
 
 export interface FocusTarget {
@@ -25,4 +27,9 @@ export interface CameraEngineConfig {
   focus_ease_inner: number;
   focus_ease_outer: number;
   wander_strength: number;
+  long_segment_threshold_meters?: number;
+  max_large_segment_seconds?: number;
+  card_dwell_seconds?: number;
+  dwell_mask?: boolean[];
+  timeline?: RouteTimeline;
 }

@@ -1,8 +1,12 @@
 import {
   computeBearing,
+  default_card_dwell_seconds,
+  default_long_segment_meters,
+  default_max_large_segment_seconds,
   distanceMeters,
   interpolateRoute,
   offsetPoint,
+  sampleRouteSegment,
   shortestAngleDiff,
   smoothstep,
 } from './geo-math';
@@ -19,6 +23,9 @@ export const default_camera_config: CameraEngineConfig = {
   focus_ease_inner: 0.15,
   focus_ease_outer: 1,
   wander_strength: 1,
+  long_segment_threshold_meters: default_long_segment_meters,
+  max_large_segment_seconds: default_max_large_segment_seconds,
+  card_dwell_seconds: default_card_dwell_seconds,
 };
 
 // Smooth, deterministic pseudo-random drift in [-1, 1] using incommensurate
@@ -49,8 +56,16 @@ export function computeCameraPose(
 ): CameraPose {
   const cfg: CameraEngineConfig = { ...default_camera_config, ...config };
   const clamped = Math.min(1, Math.max(0, progress));
-  const puck = interpolateRoute(route, clamped);
-  const lookahead = interpolateRoute(route, Math.min(1, clamped + cfg.lookahead_progress));
+  const timing_options = {
+    long_segment_threshold_meters: cfg.long_segment_threshold_meters,
+    max_large_segment_seconds: cfg.max_large_segment_seconds,
+    card_dwell_seconds: cfg.card_dwell_seconds,
+    dwell_mask: cfg.dwell_mask,
+    timeline: cfg.timeline,
+  };
+  const sample = sampleRouteSegment(route, clamped, timing_options);
+  const puck = sample.coordinate;
+  const lookahead = interpolateRoute(route, Math.min(1, clamped + cfg.lookahead_progress), timing_options);
   const route_heading = computeBearing(puck, lookahead);
 
   const drift_angle = organicDrift(clamped, 0.4) * cfg.sweep_angle_deg * cfg.wander_strength;
@@ -79,8 +94,21 @@ export function computeCameraPose(
     }
   }
 
-  const base_zoom = cfg.cruise_zoom + drift_zoom;
-  const base_pitch = cfg.cruise_pitch + drift_pitch;
+  const raw_base_zoom = cfg.cruise_zoom + drift_zoom;
+  const raw_base_pitch = cfg.cruise_pitch + drift_pitch;
+
+  // On long segments (e.g. flights), smoothly zoom out from 0% -> 50% and back in 50% -> 100%.
+  const long_threshold = cfg.long_segment_threshold_meters ?? 2000;
+  const is_long_segment = sample.segment_length_meters >= long_threshold;
+  const arc = is_long_segment ? Math.sin(sample.segment_fraction * Math.PI) : 0;
+  const fit_zoom = is_long_segment
+    ? Math.max(2, Math.min(raw_base_zoom - 1.5, 16 - Math.log2(sample.segment_length_meters / 350)))
+    : raw_base_zoom;
+  const base_zoom = raw_base_zoom + (fit_zoom - raw_base_zoom) * arc;
+  const base_pitch = raw_base_pitch * (1 - 0.65 * arc);
+
+  // Dampen target gravity during the middle of a long zoom-out arc.
+  target_gravity *= 1 - arc;
 
   if (!focus_target || target_gravity <= 0) {
     return {

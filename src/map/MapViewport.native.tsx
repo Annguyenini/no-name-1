@@ -4,7 +4,7 @@ import * as Location from 'expo-location';
 import Mapbox, { Camera, CircleLayer, Images, LineLayer, LocationPuck, MapView, MarkerView, RasterDemSource, ShapeSource, SymbolLayer, Terrain, UserTrackingMode } from '@rnmapbox/maps';
 import { map_style_url, mapbox_public_token, terrain_source_url } from './map.config';
 import { cinematicCamera, demo_cards_geojson, demo_route_geojson, routePosition } from './demo-route';
-import { computeCameraPose, interpolateRoute, type FocusTarget } from './camera-engine';
+import { buildRouteTimeline, computeCameraPose, interpolateRoute, type FocusTarget } from './camera-engine';
 import { MemoryThumbnail } from './MemoryThumbnail';
 import { default_route_line_style, sliceLineByProgress } from './route-line-style';
 import type { MapViewportProps } from './map.types';
@@ -31,9 +31,12 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
   useEffect(() => { location_callback.current = onLocationStatus; }, [onLocationStatus]);
   useEffect(() => {
     let active = true;
-    async function checkLocationPermission() {
+    async function checkLocationPermission(should_request: boolean) {
       try {
-        const permission = await Location.requestForegroundPermissionsAsync();
+        let permission = await Location.getForegroundPermissionsAsync();
+        if (should_request && !permission.granted && permission.canAskAgain) {
+          permission = await Location.requestForegroundPermissionsAsync();
+        }
         if (!active) return;
         if (!permission.granted) {
           location_enabled_ref.current = false;
@@ -60,9 +63,9 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
         if (active) location_callback.current?.('Location is unavailable. Check device settings and try again.');
       }
     }
-    void checkLocationPermission();
+    void checkLocationPermission(true);
     const app_listener = AppState.addEventListener('change', state => {
-      if (state === 'active') void checkLocationPermission();
+      if (state === 'active') void checkLocationPermission(false);
     });
     return () => { active = false; app_listener.remove(); };
   }, []);
@@ -87,13 +90,18 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
         .map(point => ({
           id: point.id,
           coordinate: [point.longitude, point.latitude] as [number, number],
-          focus_radius_meters: 320,
+          focus_radius_meters: 220,
         })),
     [trip_memories],
   );
+  const camera_options = useMemo(() => {
+    const dwell_mask = trip_memories.map(point => Boolean(point.uri?.trim()));
+    const timeline = buildRouteTimeline(route_coordinates, dwell_mask);
+    return { dwell_mask, timeline };
+  }, [route_coordinates, trip_memories]);
   const cinematic_pose = demo_active && cinematic
     ? replay_real_trip
-      ? computeCameraPose(route_coordinates, real_focus_targets, demo_progress!)
+      ? computeCameraPose(route_coordinates, real_focus_targets, demo_progress!, camera_options)
       : cinematicCamera(demo_progress!)
     : null;
   const active_card_id = cinematic_pose?.focus_target_id ?? null;
@@ -101,7 +109,7 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
     if (!demo_active) return;
     if (cinematic) {
       const target = replay_real_trip
-        ? computeCameraPose(route_coordinates, real_focus_targets, demo_progress!)
+        ? computeCameraPose(route_coordinates, real_focus_targets, demo_progress!, camera_options)
         : cinematicCamera(demo_progress!);
       camera.current?.setCamera({
         centerCoordinate: target.centerCoordinate,
@@ -113,11 +121,11 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
       });
     } else {
       const center = replay_real_trip
-        ? interpolateRoute(route_coordinates, demo_progress!)
+        ? interpolateRoute(route_coordinates, demo_progress!, camera_options)
         : routePosition(demo_progress!);
       camera.current?.setCamera({ centerCoordinate: center, zoomLevel: 14.5, pitch, heading: 0, animationDuration: 32 });
     }
-  }, [demo_active, demo_progress, cinematic, pitch, replay_real_trip, route_coordinates, real_focus_targets]);
+  }, [demo_active, demo_progress, cinematic, pitch, replay_real_trip, route_coordinates, real_focus_targets, camera_options]);
   const route_key = useMemo(
     () => trip_memories.map(point => point.id).join('|'),
     [trip_memories],
@@ -426,7 +434,7 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
         shape={{
           type: 'Feature',
           properties: {},
-          geometry: { type: 'Point', coordinates: interpolateRoute(route_coordinates, demo_progress!) },
+          geometry: { type: 'Point', coordinates: interpolateRoute(route_coordinates, demo_progress!, camera_options) },
         }}
       >
         <CircleLayer id="trip-replay-position-dot" style={{ circleRadius: 9, circleColor: line_style.color, circleStrokeColor: '#fffdf9', circleStrokeWidth: 3 }} />

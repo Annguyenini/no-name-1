@@ -5,8 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { useProfile } from '@/profile/ProfileProvider';
 import { openLocalDatabase } from './database';
 import { TripRepository } from './repository';
-import { cleanupOrphanPhotos, saveErrorMessage } from './media';
-import { listReferencedLocalFileNames } from '@/powersync/trip-content';
+import { saveErrorMessage } from './media';
 import { retryPendingTripContentUploads } from '@/powersync/trip-content-upload';
 const local_context = createContext<TripRepository | null>(null);
 export function useLocalData() { const value = useContext(local_context); if (!value)
@@ -33,21 +32,8 @@ export function LocalDataProvider({ children }: PropsWithChildren) {
                     setRepo(next);
                     setError('');
                 }
-                // Run orphan photo cleanup in the background and keep files referenced by either local SQLite or PowerSync.
-                void (async () => {
-                    try {
-                        const [local_referenced, powersync_referenced] = await Promise.all([
-                            next.referencedFiles(),
-                            listReferencedLocalFileNames(),
-                        ]);
-                        const keep = new Set([
-                            ...local_referenced.map(row => row.file_name),
-                            ...powersync_referenced,
-                        ]);
-                        cleanupOrphanPhotos(scope, keep);
-                    }
-                    catch { /* Optional cleanup cannot block access to saved trips. */ }
-                })();
+                // Skip automatic startup orphan cleanup so signing in or switching backends
+                // before PowerSync finishes syncing never deletes valid local media files.
             }
             catch (failure) {
                 if (active)

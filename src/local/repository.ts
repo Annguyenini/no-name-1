@@ -234,7 +234,7 @@ export class TripRepository {
             if (previous && (previous.owner_id !== this.user_id || previous.trip_id !== input.trip_id || previous.deleted_at))
                 throw new Error('Only the owner can edit this memory.');
             const date = this.now();
-            const next: Memory = { ...input, owner_id: this.user_id, created_at: previous?.created_at ?? date, updated_at: date, local_version: (previous?.local_version ?? 0) + 1, deleted_at: null };
+            const next: Memory = { ...input, owner_id: this.user_id, created_at: previous?.created_at ?? date, updated_at: date, local_version: (previous?.local_version ?? 0) + 1, deleted_at: null, upload_status: previous?.upload_status ?? null };
             await tx.runAsync('INSERT INTO memories(scope,id,trip_id,owner_id,caption,file_name,source,captured_at,latitude,longitude,created_at,updated_at,local_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET caption=excluded.caption,file_name=excluded.file_name,source=excluded.source,captured_at=excluded.captured_at,latitude=excluded.latitude,longitude=excluded.longitude,updated_at=excluded.updated_at,local_version=excluded.local_version', this.scope, next.id, next.trip_id, this.user_id, next.caption, next.file_name, next.source, next.captured_at, next.latitude, next.longitude, next.created_at, date, next.local_version);
             await this.enqueue(tx, 'memory', next.id, previous ? 'update' : 'create', next.local_version, next);
             await tx.runAsync('DELETE FROM photo_drafts WHERE scope=? AND trip_id=?', this.scope, input.trip_id);
