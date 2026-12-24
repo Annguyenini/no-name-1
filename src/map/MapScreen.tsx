@@ -317,12 +317,18 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     if (!demo || !playing) return;
     let frame_id = 0;
     let last_time = Date.now();
+    let last_commit = last_time;
+    const min_commit_ms = 50; // ~20 Hz React updates; Mapbox smoothly interpolates natively.
     const step = () => {
       const now = Date.now();
-      const dt_seconds = (now - last_time) / 1000;
-      last_time = now;
-      const delta = (dt_seconds * speed) / replay_duration_seconds;
-      setProgress(value => Math.min(1, value + delta));
+      const dt_since_commit = now - last_commit;
+      if (dt_since_commit >= min_commit_ms) {
+        const dt_seconds = (now - last_time) / 1000;
+        last_time = now;
+        last_commit = now;
+        const delta = (dt_seconds * speed) / replay_duration_seconds;
+        setProgress(value => Math.min(1, value + delta));
+      }
       frame_id = requestAnimationFrame(step);
     };
     frame_id = requestAnimationFrame(step);

@@ -107,25 +107,22 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
   const active_card_id = cinematic_pose?.focus_target_id ?? null;
   useEffect(() => {
     if (!demo_active) return;
-    if (cinematic) {
-      const target = replay_real_trip
-        ? computeCameraPose(route_coordinates, real_focus_targets, demo_progress!, camera_options)
-        : cinematicCamera(demo_progress!);
+    if (cinematic && cinematic_pose) {
       camera.current?.setCamera({
-        centerCoordinate: target.centerCoordinate,
-        zoomLevel: target.zoomLevel,
-        pitch: target.pitch,
-        heading: target.heading,
-        animationDuration: 32,
+        centerCoordinate: cinematic_pose.centerCoordinate,
+        zoomLevel: cinematic_pose.zoomLevel,
+        pitch: cinematic_pose.pitch,
+        heading: cinematic_pose.heading,
+        animationDuration: 60,
         animationMode: 'linearTo',
       });
-    } else {
+    } else if (!cinematic) {
       const center = replay_real_trip
         ? interpolateRoute(route_coordinates, demo_progress!, camera_options)
         : routePosition(demo_progress!);
-      camera.current?.setCamera({ centerCoordinate: center, zoomLevel: 14.5, pitch, heading: 0, animationDuration: 32 });
+      camera.current?.setCamera({ centerCoordinate: center, zoomLevel: 14.5, pitch, heading: 0, animationDuration: 60 });
     }
-  }, [demo_active, demo_progress, cinematic, pitch, replay_real_trip, route_coordinates, real_focus_targets, camera_options]);
+  }, [demo_active, demo_progress, cinematic, cinematic_pose, pitch, replay_real_trip, route_coordinates, camera_options]);
   const route_key = useMemo(
     () => trip_memories.map(point => point.id).join('|'),
     [trip_memories],
@@ -216,6 +213,7 @@ export default function MapViewport({ onError, onReady, three_d_enabled = false,
   const terrain_active = three_d_enabled || (demo_active && cinematic);
   return <MapView style={StyleSheet.absoluteFill} styleURL={map_style_url} surfaceView={true}
     scrollEnabled zoomEnabled rotateEnabled pitchEnabled={three_d_enabled} logoEnabled attributionEnabled scaleBarEnabled={false}
+    compassEnabled compassFadeWhenNorth={false} compassPosition={{ bottom: 122, right: 22 }}
     attributionPosition={{ bottom: 122, left: 12 }} logoPosition={{ bottom: 122, left: 42 }}
     onMapLoadingError={onError} onDidFinishLoadingStyle={onReady}>
     <Camera

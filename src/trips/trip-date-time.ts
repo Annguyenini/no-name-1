@@ -6,7 +6,11 @@ export function parseTripDateTime(value: string | null, end_of_day = false): Dat
         if (end_of_day) date.setHours(23, 59, 59, 999);
         return Number.isNaN(date.getTime()) ? null : date;
     }
-    const date = new Date(value);
+    const has_tz = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(value);
+    const normalized = !has_tz && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value)
+        ? `${value.replace(' ', 'T')}Z`
+        : value;
+    const date = new Date(normalized);
     return Number.isNaN(date.getTime()) ? null : date;
 }
 

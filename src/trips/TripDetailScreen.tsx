@@ -11,6 +11,7 @@ import {
   mapPowerSyncTrip,
   type PowerSyncTripRow,
   deletePowerSyncTrip,
+  updatePowerSyncTrip,
 } from '@/powersync/trips';
 import {
   deleteTripContentCard,
@@ -42,6 +43,7 @@ export default function TripDetailScreen() {
   }>();
   const repo = useLocalData();
   const { profile } = useProfile();
+  const [now_ms] = useState(() => Date.now());
   const owner_id = profile?.id || repo.user_id;
   const [message, setMessage] = useState('');
   const { data: trip_rows, isLoading: trip_loading, error: trip_error } = useQuery<PowerSyncTripRow>(
@@ -316,6 +318,21 @@ export default function TripDetailScreen() {
     catch (failure) {
         setMessage(saveErrorMessage(failure));
     } }
+    async function endTrip() {
+        if (!data.trip) return;
+        try {
+            await updatePowerSyncTrip({
+                id: data.trip.id,
+                name: data.trip.name,
+                start_date: data.trip.start_date ?? '',
+                end_date: new Date().toISOString(),
+            });
+            setMessage('Trip ended.');
+        }
+        catch (failure) {
+            setMessage(saveErrorMessage(failure));
+        }
+    }
     function memoryMenu(
         memory: Memory,
         file: ReturnType<typeof mapTripContentFile> | null | undefined,
@@ -493,6 +510,16 @@ export default function TripDetailScreen() {
         </View>
       )}
       <Button title="＋ Add memory" onPress={() => router.push({ pathname: '/(main)/memory', params: { trip_id: id } })}/>
+      {(!data.trip.end_date || Date.parse(data.trip.end_date) > now_ms) && (
+        <Button
+          title="End trip"
+          secondary
+          onPress={() => Alert.alert('End this trip?', 'Sets the trip end time to now.', [
+            { text: 'Keep going', style: 'cancel' },
+            { text: 'End trip', onPress: () => { void endTrip(); } },
+          ])}
+        />
+      )}
       <Button title="Edit trip details" secondary onPress={() => router.push({ pathname: '/(main)/create-trip', params: { id } })}/>
       {data.invites.length > 0 && <View style={ui.card}><Text style={ui.label}>Invitations · not sent</Text>{data.invites.map(invite => <Text style={ui.copy} key={invite.id}>@{invite.username}</Text>)}</View>}
       <Button title="Delete trip" secondary onPress={() => Alert.alert('Delete this trip?', 'It will be hidden on this phone. Pending files are retained until synchronization rules are connected.', [{ text: 'Keep trip', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeTrip(); } }])}/>
