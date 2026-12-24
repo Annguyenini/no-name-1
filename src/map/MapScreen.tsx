@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useQuery } from '@powersync/react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { buildRouteTimeline } from './camera-engine';
 import { Avatar } from '@/components/ui/Avatar';
 import { useLocalData } from '@/local/LocalDataProvider';
 import { useProfile } from '@/profile/ProfileProvider';
@@ -55,20 +56,20 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     () =>
       (target_trip_id
         ? all_trips.find(trip => trip.id === target_trip_id) ??
-          active_trips.find(trip => trip.id === target_trip_id) ??
-          (target_trip_id === replay_trip_id
-            ? {
-                id: replay_trip_id,
-                owner_id: '',
-                name: 'Trip replay',
-                start_date: null,
-                end_date: null,
-                created_at: '',
-                updated_at: '',
-                local_version: 1,
-                deleted_at: null,
-              }
-            : null)
+        active_trips.find(trip => trip.id === target_trip_id) ??
+        (target_trip_id === replay_trip_id
+          ? {
+            id: replay_trip_id,
+            owner_id: '',
+            name: 'Trip replay',
+            start_date: null,
+            end_date: null,
+            created_at: '',
+            updated_at: '',
+            local_version: 1,
+            deleted_at: null,
+          }
+          : null)
         : null) ?? effective_trip,
     [active_trips, all_trips, effective_trip, replay_trip_id, target_trip_id],
   );
@@ -259,8 +260,8 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     () =>
       displayed_trip
         ? track_points
-            .filter(point => point.trip_id === displayed_trip.id)
-            .map(point => [point.longitude, point.latitude])
+          .filter(point => point.trip_id === displayed_trip.id)
+          .map(point => [point.longitude, point.latitude])
         : [],
     [displayed_trip, track_points],
   );
@@ -305,13 +306,13 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     },
     [repo],
   );
-  const replay_duration_seconds = useMemo(
-    () =>
-      trip_memories.length >= 2
-        ? Math.min(180, Math.max(30, trip_memories.length * 10 + 6))
-        : 30,
-    [trip_memories.length],
-  );
+  const replay_duration_seconds = useMemo(() => {
+    if (trip_memories.length < 2) return 30;
+    const coords = trip_memories.map(point => [point.longitude, point.latitude] as [number, number]);
+    const dwell_mask = trip_memories.map(point => Boolean(point.uri?.trim()));
+    const timeline = buildRouteTimeline(coords, dwell_mask);
+    return Math.max(10, Math.round(timeline.total_duration_seconds));
+  }, [trip_memories]);
   useEffect(() => {
     if (!demo || !playing) return;
     let frame_id = 0;

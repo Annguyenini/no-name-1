@@ -101,13 +101,38 @@ export default function TripDetailScreen() {
     file: ReturnType<typeof mapTripContentFile> | null | undefined;
     can_download: boolean;
   } | null>(null);
-  // Signed 1-hour read URLs fetched for files that are not stored on this device.
-  const [remote_urls, setRemoteUrls] = useState<Record<string, string>>({});
+  // Signed 1-hour read URLs and failed lookups scoped by trip ID (avoids synchronous reset in effects).
+  const [remote_url_state, setRemoteUrlState] = useState<{
+    trip_id: string;
+    urls: Record<string, string>;
+    failed: Record<string, boolean>;
+  }>({ trip_id: id, urls: {}, failed: {} });
+  const remote_urls = remote_url_state.trip_id === id ? remote_url_state.urls : {};
+  const failed_remote_ids = remote_url_state.trip_id === id ? remote_url_state.failed : {};
   // Track file IDs we already requested so the effect does not re-fetch on re-renders.
   const requested_file_ids = useRef<Set<string>>(new Set());
+  // Abort controller scoped to the current trip ID (not recreated on cards_and_files updates).
+  const trip_abort_ref = useRef<AbortController | null>(null);
 
-  // Local-first fallback: loop through cards_and_files once and fetch signed URLs only for completed files without a local URI.
+  // Abort stale requests and reset request tracking only when switching trips or unmounting.
   useEffect(() => {
+    const controller = new AbortController();
+    trip_abort_ref.current = controller;
+    requested_file_ids.current.clear();
+    return () => {
+      controller.abort();
+      if (trip_abort_ref.current === controller) {
+        trip_abort_ref.current = null;
+      }
+    };
+  }, [id]);
+
+  // Local-first fallback: fetch signed URLs per file independently so fast responses render right away
+  // and PowerSync re-renders never abort or drop in-flight results.
+  useEffect(() => {
+    const controller = trip_abort_ref.current;
+    if (!controller || controller.signal.aborted) return;
+
     const missing_files: ReturnType<typeof mapTripContentFile>[] = [];
     for (const { url, file } of cards_and_files.values()) {
       if (!file || url) continue;
@@ -117,34 +142,38 @@ export default function TripDetailScreen() {
       missing_files.push(file);
     }
     if (missing_files.length === 0) return;
-    const controller = new AbortController();
-    void Promise.all(
-      missing_files.map(async (file) => {
-        try {
-          const url = await getTripContentFileAccessUrl(
-            id,
-            file.id,
-            file.mime_type,
-            controller.signal,
-          );
-          return [file.id, url] as const;
-        } catch {
-          // Allow retrying this file on the next render/update if the request failed.
+
+    for (const file of missing_files) {
+      void getTripContentFileAccessUrl(
+        id,
+        file.id,
+        file.mime_type,
+        controller.signal,
+      )
+        .then((url) => {
+          if (controller.signal.aborted) {
+            requested_file_ids.current.delete(file.id);
+            return;
+          }
+          setRemoteUrlState((prev) => {
+            const base = prev.trip_id === id ? prev : { trip_id: id, urls: {}, failed: {} };
+            if (base.urls[file.id] === url && !base.failed[file.id]) return prev;
+            const next_failed = { ...base.failed };
+            delete next_failed[file.id];
+            return { trip_id: id, urls: { ...base.urls, [file.id]: url }, failed: next_failed };
+          });
+        })
+        .catch((failure) => {
           requested_file_ids.current.delete(file.id);
-          return null;
-        }
-      }),
-    ).then((results) => {
-      if (controller.signal.aborted) return;
-      const updates: Record<string, string> = {};
-      for (const entry of results) {
-        if (entry) updates[entry[0]] = entry[1];
-      }
-      if (Object.keys(updates).length > 0) {
-        setRemoteUrls((prev) => ({ ...prev, ...updates }));
-      }
-    });
-    return () => controller.abort();
+          if (controller.signal.aborted) return;
+          console.warn('[TripDetail] failed to load access URL', file.id, failure);
+          setRemoteUrlState((prev) => {
+            const base = prev.trip_id === id ? prev : { trip_id: id, urls: {}, failed: {} };
+            if (base.failed[file.id]) return prev;
+            return { trip_id: id, urls: base.urls, failed: { ...base.failed, [file.id]: true } };
+          });
+        });
+    }
   }, [cards_and_files, id]);
 
   // Collapse empty tracked GPS cards into a single summary bar so they don't flood the trip list.
@@ -201,6 +230,18 @@ export default function TripDetailScreen() {
     const loading = trip_loading || cards_loading || files_loading || local_loading;
     const error = trip_error?.message || cards_error?.message || files_error?.message || local_error;
     const editMemory = (memory_id: string) => router.push({ pathname: '/(main)/memory', params: { trip_id: id, memory_id } });
+    // Files in this trip that exist remotely and are not yet stored on this device.
+    const downloadable_files = useMemo(() => {
+        const list: ReturnType<typeof mapTripContentFile>[] = [];
+        for (const { url, file } of cards_and_files.values()) {
+            if (!file || url) continue;
+            if (!isTripContentFileAvailableRemotely(file)) continue;
+            list.push(file);
+        }
+        return list;
+    }, [cards_and_files]);
+    const [downloading_all, setDownloadingAll] = useState(false);
+    const [download_all_progress, setDownloadAllProgress] = useState<{ done: number; total: number } | null>(null);
     async function downloadFile(file: ReturnType<typeof mapTripContentFile>) {
         if (downloading_ids[file.id]) return;
         setDownloadingIds(prev => ({ ...prev, [file.id]: true }));
@@ -222,6 +263,50 @@ export default function TripDetailScreen() {
                 delete next[file.id];
                 return next;
             });
+        }
+    }
+    async function downloadAllFiles() {
+        if (downloading_all || downloadable_files.length === 0) return;
+        const targets = [...downloadable_files];
+        setDownloadingAll(true);
+        setDownloadAllProgress({ done: 0, total: targets.length });
+        setMessage('');
+        let failed_count = 0;
+        try {
+            for (let i = 0; i < targets.length; i += 1) {
+                const file = targets[i];
+                if (downloading_ids[file.id]) {
+                    setDownloadAllProgress({ done: i + 1, total: targets.length });
+                    continue;
+                }
+                setDownloadingIds(prev => ({ ...prev, [file.id]: true }));
+                try {
+                    await downloadTripContentFile({
+                        scope: repo.scope,
+                        trip_id: id,
+                        file,
+                        signed_url: remote_urls[file.id],
+                    });
+                }
+                catch {
+                    failed_count += 1;
+                }
+                finally {
+                    setDownloadingIds(prev => {
+                        const next = { ...prev };
+                        delete next[file.id];
+                        return next;
+                    });
+                }
+                setDownloadAllProgress({ done: i + 1, total: targets.length });
+            }
+            if (failed_count > 0) {
+                setMessage(`${failed_count} ${failed_count === 1 ? 'file' : 'files'} could not be downloaded. Tap again to retry.`);
+            }
+        }
+        finally {
+            setDownloadingAll(false);
+            setDownloadAllProgress(null);
         }
     }
     async function removeTrip() { try {
@@ -255,8 +340,84 @@ export default function TripDetailScreen() {
         />
       )}
       {!!data.trip.start_date && <Text style={ui.copy}>{formatTripDateTime(data.trip.start_date)}{data.trip.end_date ? ` → ${formatTripDateTime(data.trip.end_date, true)}` : ''}</Text>}
-      <Text style={ui.title}>Memories ({data.memories.length})</Text>{data.memories.length === 0 && track_memories.length === 0 && <Empty symbol="📷" title="Keep your first moment" body="Choose a photo from your library or take a new one. Add a location if you want it on the map."/>}
-        {data.memories.map(memory => {
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+        <Text style={ui.title}>Memories ({data.memories.length})</Text>
+        {(downloadable_files.length > 0 || downloading_all) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Download all trip media"
+            disabled={downloading_all}
+            onPress={() => { void downloadAllFiles(); }}
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 999,
+              backgroundColor: downloading_all ? '#e9e3ff' : '#6b5cff',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: downloading_all ? '#4c3f99' : '#ffffff' }}>
+              {downloading_all && download_all_progress
+                ? `Downloading ${download_all_progress.done}/${download_all_progress.total}`
+                : `↓ Download all (${downloadable_files.length})`}
+            </Text>
+          </Pressable>
+        )}
+      </View>{data.memories.length === 0 && track_memories.length === 0 && <Empty symbol="📷" title="Keep your first moment" body="Choose a photo from your library or take a new one. Add a location if you want it on the map."/>}
+      {(() => {
+        const chapter_map = new Map<string, { label: string; sort_key: number; memories: typeof data.memories }>();
+        for (const memory of data.memories) {
+          const raw_time = memory.captured_at ?? memory.created_at;
+          const parsed = raw_time ? new Date(raw_time) : null;
+          const valid = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+          const key = valid
+            ? `${valid.getFullYear()}-${String(valid.getMonth() + 1).padStart(2, '0')}-${String(valid.getDate()).padStart(2, '0')}`
+            : 'undated';
+          const label = valid
+            ? new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).format(valid)
+            : 'Undated';
+          const sort_key = valid
+            ? new Date(valid.getFullYear(), valid.getMonth(), valid.getDate()).getTime()
+            : Number.MAX_SAFE_INTEGER;
+          const existing = chapter_map.get(key);
+          if (existing) existing.memories.push(memory);
+          else chapter_map.set(key, { label, sort_key, memories: [memory] });
+        }
+        const chapters = Array.from(chapter_map.values()).sort((a, b) => a.sort_key - b.sort_key);
+        let day_number = 0;
+
+        return chapters.map(chapter => {
+          const is_dated = chapter.sort_key !== Number.MAX_SAFE_INTEGER;
+          if (is_dated) day_number++;
+          const sorted_memories = [...chapter.memories].sort((a, b) => {
+            const ta = Date.parse(a.captured_at ?? a.created_at ?? '') || 0;
+            const tb = Date.parse(b.captured_at ?? b.created_at ?? '') || 0;
+            return ta - tb;
+          });
+          let photo_count = 0;
+          let video_count = 0;
+          let geo_count = 0;
+          for (const item of sorted_memories) {
+            const entry = cards_and_files.get(item.id);
+            const file = entry?.file;
+            const is_video = file ? file.mime_type === 'video/mp4' : (item.file_name ? isVideoFile(item.file_name) : false);
+            if (is_video) video_count++;
+            else photo_count++;
+            if (item.latitude !== null && item.longitude !== null) geo_count++;
+          }
+          const summary_parts = [
+            `${sorted_memories.length} ${sorted_memories.length === 1 ? 'memory' : 'memories'}`,
+            photo_count > 0 ? `${photo_count} ${photo_count === 1 ? 'photo' : 'photos'}` : null,
+            video_count > 0 ? `${video_count} ${video_count === 1 ? 'video' : 'videos'}` : null,
+            geo_count > 0 ? `${geo_count} mapped` : null,
+          ].filter(Boolean);
+
+          return (
+            <View key={`${chapter.sort_key}-${chapter.label}`} style={{ gap: 8 }}>
+              <View style={{ paddingHorizontal: 4, paddingTop: 6, gap: 2 }}>
+                <Text style={ui.label}>{is_dated ? `Day ${day_number} · ${chapter.label}` : chapter.label}</Text>
+                <Text style={ui.small}>{summary_parts.join(' · ')}</Text>
+              </View>
+              {sorted_memories.map(memory => {
                 // Prefer the local file URI on disk; fall back to the fetched 1-hour signed URL.
                 const entry = cards_and_files.get(memory.id);
                 const file = entry?.file;
@@ -264,6 +425,7 @@ export default function TripDetailScreen() {
                 const is_video = file ? file.mime_type === 'video/mp4' : (memory.file_name ? isVideoFile(memory.file_name) : false);
                 const can_download = !entry?.url && !!file && isTripContentFileAvailableRemotely(file);
                 const is_downloading = !!file && !!downloading_ids[file.id];
+                const display_time = memory.captured_at ?? memory.created_at;
                 return <View key={memory.id} style={[ui.card, { padding: 10 }]}>
         <View style={[ui.row, { alignItems: 'center', gap: 10 }]}>
           {uri ? is_video ? (
@@ -273,19 +435,42 @@ export default function TripDetailScreen() {
               <Image accessibilityLabel="Trip memory photo" source={{ uri, cacheKey: file?.storage_key || file?.id || memory.id }} cachePolicy="memory-disk" contentFit="cover" style={{ width: 84, height: 84, borderRadius: 14 }}/>
             </Pressable>
           ) : file ? (
-            <View style={{ width: 84, height: 84, borderRadius: 14, backgroundColor: '#dfd2ff', alignItems: 'center', justifyContent: 'center' }}>
-              <Text style={ui.small}>No file</Text>
-            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="View or edit memory"
+              onPress={() => editMemory(memory.id)}
+              style={{ width: 84, height: 84, borderRadius: 14, backgroundColor: '#dfd2ff', alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text style={ui.small}>
+                {can_download && !failed_remote_ids[file.id] ? 'Loading…' : 'No file'}
+              </Text>
+            </Pressable>
           ) : null}
           <View style={{ flex: 1, gap: 2 }}>
             <Text numberOfLines={2} style={ui.label}>{memory.caption.trim() || (profile?.display_name || profile?.username || 'Memory')}</Text>
-            <Text numberOfLines={1} style={ui.small}>{memory.created_at ? new Date(memory.created_at).toLocaleString() : 'Just now'} · {memory.source === 'camera' ? 'Camera' : 'Library'}</Text>
-            <Text numberOfLines={1} style={ui.small}>{memory.latitude === null ? 'No location' : `${memory.latitude.toFixed(4)}, ${memory.longitude!.toFixed(4)}`} · {is_downloading ? 'Downloading…' : memory.upload_status === 'completed' ? 'Saved' : 'Syncing'}</Text>
+            <Text numberOfLines={1} style={ui.small}>{display_time ? new Date(display_time).toLocaleString() : 'Just now'} · {memory.source === 'camera' ? 'Camera' : 'Library'}</Text>
+            <Text numberOfLines={1} style={ui.small}>
+              {memory.latitude === null ? 'No location' : `${memory.latitude.toFixed(4)}, ${memory.longitude!.toFixed(4)}`}
+              {' · '}
+              {is_downloading ? (
+                'Downloading…'
+              ) : file && !entry?.url ? (
+                <Text style={{ color: '#92400e', fontWeight: '700' }}>Not local</Text>
+              ) : memory.upload_status === 'completed' ? (
+                'Saved'
+              ) : (
+                'Syncing'
+              )}
+            </Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Memory actions" onPress={() => memoryMenu(memory, file, can_download)} style={ui.icon}><Text style={ui.title}>⋮</Text></Pressable>
         </View>
       </View>;
-            })}
+              })}
+            </View>
+          );
+        });
+      })()}
       {track_memories.length > 0 && (
         <View style={[ui.card, { padding: 12, gap: 8 }]}>
           <Pressable accessibilityRole="button" accessibilityState={{ expanded: show_track_points }} onPress={() => setShowTrackPoints(value => !value)} style={[ui.row, { justifyContent: 'space-between' }]}>

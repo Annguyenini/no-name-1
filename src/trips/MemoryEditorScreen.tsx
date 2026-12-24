@@ -18,8 +18,13 @@ import {
     updateTripContentCard,
     updateTripContentFileUploadState,
 } from '@/powersync/trip-content';
-import { uploadTripContentFile } from '@/powersync/trip-content-upload';
+import { getTripContentFileAccessUrl, uploadTripContentFile } from '@/powersync/trip-content-upload';
+import {
+    getLocalTripContentFileUri,
+    isTripContentFileAvailableRemotely,
+} from '@/powersync/trip-content-download';
 import { Button, Feedback, Field, Page, ui } from '@/features/ui';
+import { TripDateTimeField } from './TripDateTimeField';
 export default function MemoryEditorScreen() {
     const { trip_id, memory_id, capture } = useLocalSearchParams<{
         trip_id: string;
@@ -66,8 +71,20 @@ export default function MemoryEditorScreen() {
                     const files = await listTripContentFiles(memory_id);
                     const file = files[0] ?? null;
                     const local_file_name = file?.meta_data.local_file_name ?? null;
+                    let resolved_uri = file ? getLocalTripContentFileUri(repo.scope, file) : null;
+                    if (!resolved_uri && file && isTripContentFileAvailableRemotely(file)) {
+                        try {
+                            resolved_uri = await getTripContentFileAccessUrl(
+                                trip_id,
+                                file.id,
+                                file.mime_type,
+                            );
+                        } catch {
+                            resolved_uri = null;
+                        }
+                    }
                     if (active) {
-                        setUri(local_file_name ? mediaUri(repo.scope, local_file_name) : null);
+                        setUri(resolved_uri);
                         setExistingFile(local_file_name);
                         setExistingFileId(file?.id ?? null);
                         setSource(card.meta_data.source === 'camera' ? 'camera' : 'library');
@@ -319,6 +336,21 @@ export default function MemoryEditorScreen() {
     return <Page title={memory_id ? 'Edit this memory' : 'Keep this moment'} back><Feedback text={message}/><View style={ui.row}><View style={{ flex: 1 }}><Button title="▣ Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="▶ Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View><View style={ui.row}><View style={{ flex: 1 }}><Button title="📷 Take photo" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'picture' } })}/></View><View style={{ flex: 1 }}><Button title="● Record video · 15s max" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'video' } })}/></View></View>
     {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 250, borderRadius: 24 }}/> : <Image accessibilityLabel="Selected photo preview" source={{ uri }} style={{ width: '100%', height: 250, borderRadius: 24 }} resizeMode="cover"/> : <View style={[ui.card, { minHeight: 160, justifyContent: 'center' }]}><Text style={[ui.copy, { textAlign: 'center' }]}>Choose a photo or video, or capture a new moment. Videos must be 15 seconds or shorter.</Text></View>}
     <Field label="Add a note" placeholder="A good little detour…" value={caption} onChangeText={setCaption} multiline editable={!busy}/>
+    <TripDateTimeField
+      label="Memory date & time"
+      value={(() => {
+        const raw = card_captured_at ?? captured_at;
+        if (!raw) return null;
+        const parsed = new Date(raw);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+      })()}
+      onChange={date => {
+        const iso = date ? date.toISOString() : null;
+        setCardCapturedAt(iso);
+        setCapturedAt(iso);
+      }}
+      disabled={busy || loading}
+    />
     <View style={ui.card}><Text style={ui.label}>{point ? 'Location attached' : 'No location attached'}</Text>{point && <Text style={ui.copy}>{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</Text>}
       {card_point && <Button title={`Use card location (${card_point.latitude.toFixed(4)}, ${card_point.longitude.toFixed(4)})`} secondary disabled={busy || loading} onPress={() => setPoint(card_point)}/>}
       <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Choose the saved point location on this card, or fetch your current GPS position.</Text></View>
