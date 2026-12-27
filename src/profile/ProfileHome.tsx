@@ -24,7 +24,7 @@ export function ProfileHome({ children }: PropsWithChildren) {
 }
 
 function Home({ children }: PropsWithChildren) {
-  const { loading, error, clearCache } = useProfile();
+  const { loading, error, auth_error, clearCache } = useProfile();
   const session = useAuthSession();
   const tokens = useThemeTokens();
   const { preference, setPreference } = useThemePreference();
@@ -104,8 +104,15 @@ function Home({ children }: PropsWithChildren) {
   if (!onboarding_done) {
     return (
       <View style={{ flex: 1, backgroundColor: tokens.colors.background }}>
-        <ProfileScreen onboarding onBusyChange={setBusy} onComplete={() => setOnboardingDone(true)} />
-        {!loading && !!error && (
+        <ProfileScreen
+          onboarding
+          onBusyChange={setBusy}
+          onComplete={() => setOnboardingDone(true)}
+          onSignOut={() => {
+            void logout(true);
+          }}
+        />
+        {!loading && !!error && !auth_error && (
           <Pressable
             accessibilityRole="button"
             onPress={() => {

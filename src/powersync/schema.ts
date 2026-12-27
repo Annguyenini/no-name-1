@@ -39,7 +39,10 @@ const trip_content_card = new Table(
     privacy: column.text,
     meta_data: column.text
   },
-  { indexes: {} }
+  {
+    indexes: {},
+    trackPrevious: { columns: ['trip_id'] },
+  }
 );
 
 const trip_content_files = new Table(
@@ -54,7 +57,10 @@ const trip_content_files = new Table(
     file_type: column.text,
     mime_type: column.text
   },
-  { indexes: {} }
+  {
+    indexes: {},
+    trackPrevious: { columns: ['content_id'] },
+  }
 );
 
 export const AppSchema = new Schema({
