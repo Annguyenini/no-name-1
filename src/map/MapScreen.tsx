@@ -38,6 +38,8 @@ import { useTutorial } from '@/onboarding/TutorialContext';
 import { TripSummaryCard } from '@/trips/TripSummaryCard';
 import { buildTripSummary, type TripSummaryPoint } from '@/trips/trip-summary';
 import { useLocationTracking, type TrackingAccuracyMode } from './LocationTrackingProvider';
+import { TrackingStatusPill } from './TrackingStatusPill';
+import { formatAccuracyText } from './track-filter';
 import { mapbox_public_token } from './map.config';
 import type { MapMemoryPoint } from './map.types';
 import { default_route_line_style, type RouteLineStyle } from './route-line-style';
@@ -327,6 +329,9 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     tracking_accuracy,
     tracking_error,
     track_points,
+    last_accuracy,
+    skipped_count,
+    predicted_state,
     toggleTracking,
     setTrackingAccuracy,
     clearTrackedRoute,
@@ -341,9 +346,9 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     [displayed_trip, track_points],
   );
   const accuracy_options: { mode: TrackingAccuracyMode; label: string }[] = [
+    { mode: 'saver', label: 'Saver' },
     { mode: 'balanced', label: 'Balanced' },
     { mode: 'high', label: 'High' },
-    { mode: 'best', label: 'Best' },
   ];
   const [route_line_style, setRouteLineStyle] = useState<RouteLineStyle>(default_route_line_style);
   const [route_replay_key, setRouteReplayKey] = useState(0);
@@ -499,6 +504,20 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
       {!demo && <Pressable accessibilityRole="button" accessibilityLabel="Return to my location" onPress={() => setRecenterKey(value => value + 1)} style={({ pressed }) => [styles.map_tool, styles.shadow, { opacity: pressed ? 0.72 : 1 }]}>
         <Text style={styles.location_icon}>➤</Text>
       </Pressable>}
+      {!demo && (
+        <TrackingStatusPill
+          tracking_enabled={tracking_enabled}
+          predicted_state={predicted_state}
+          last_accuracy={last_accuracy}
+          expanded={tracking_panel_open}
+          onPress={() => {
+            setToolsOpen(false);
+            setTrackingPanelOpen(value => !value);
+            setLineToolOpen(false);
+            setSummaryPanelOpen(false);
+          }}
+        />
+      )}
     </View>}
     {!unavailable && !demo && summary_panel_open && displayed_trip && (
       <MotionPanel style={[styles.summary_panel, { top: insets.top + 138 }]}>
@@ -514,7 +533,19 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
           </Pressable>
         </View>
         <View style={styles.row}>
-          <Text style={styles.copy}>{tracking_enabled ? `Live (${tracked_coordinates.length} pts)` : 'Off'}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.copy}>
+              {tracking_enabled
+                ? `Live · ${tracked_coordinates.length} pts`
+                : 'Paused'}
+            </Text>
+            {tracking_enabled && (
+              <Text style={[styles.copy, { fontSize: 11 }]}>
+                Accuracy: {formatAccuracyText(last_accuracy)}
+                {skipped_count > 0 ? ` · ${skipped_count} filtered` : ''}
+              </Text>
+            )}
+          </View>
           <Pressable
             accessibilityRole="switch"
             accessibilityState={{ checked: tracking_enabled }}
@@ -526,7 +557,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
             </Text>
           </Pressable>
         </View>
-        <Text style={styles.copy}>Accuracy</Text>
+        <Text style={styles.copy}>Battery profile</Text>
         <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
           {accuracy_options.map(option => (
             <Pressable
@@ -755,7 +786,7 @@ function createStyles(tokens: ThemeTokens) {
     collapsed_trip_copy: { fontSize: 12, lineHeight: 16, color: c.text_muted },
     trip_action: { fontSize: 13, fontWeight: '700', color: c.text_primary },
     secondary: { minHeight: 48, backgroundColor: c.surface_subtle, borderRadius: r.button, paddingHorizontal: 16, paddingVertical: 12 },
-    map_tools: { position: 'absolute', right: 18, gap: 10, alignItems: 'center' },
+    map_tools: { position: 'absolute', right: 18, gap: 10, alignItems: 'flex-end' },
     line_tool_panel: { position: 'absolute', right: 72, width: 204, padding: 12, borderRadius: r.card, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 9 },
     summary_panel: { position: 'absolute', right: 72, left: 18, maxWidth: 320 },
     line_tool_title: { fontSize: 13, fontWeight: '700', color: c.text_primary },
