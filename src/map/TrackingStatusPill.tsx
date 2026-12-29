@@ -75,7 +75,7 @@ export function TrackingStatusPill({
 }: TrackingStatusPillProps) {
   const tokens = useThemeTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
-  const [show_details, setShowDetails] = useState(true);
+  const [show_details, setShowDetails] = useState(false);
 
   const effective_state: PredictedMotionState = tracking_enabled ? predicted_state : 'off';
   const visual = getStateVisual(effective_state, tokens);

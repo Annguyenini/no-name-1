@@ -12,13 +12,11 @@ export interface MappedMutationResult {
   skipped_reason?: string;
 }
 
-const allowed_user_ref_keys = new Set([
+const blocked_user_ref_keys = new Set(['__proto__', 'constructor', 'prototype']);
+const boolean_user_ref_keys = new Set([
   'tutorial_completed',
-  'tutorial_completed_at',
   'map_tools_tutorial_completed',
-  'map_tools_tutorial_completed_at',
   'first_trip_tutorial_completed',
-  'first_trip_tutorial_completed_at',
 ]);
 
 const allowed_trip_privacies = new Set(['private', 'shared', 'public']);
@@ -47,14 +45,20 @@ export function pickAllowedUserReferencePatch(
   if (!obj) return {};
   const picked: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
-    if (!allowed_user_ref_keys.has(key)) continue;
+    if (!key || blocked_user_ref_keys.has(key) || value === undefined) continue;
+    if (boolean_user_ref_keys.has(key)) {
+      if (typeof value === 'boolean') {
+        picked[key] = value;
+      }
+      continue;
+    }
     if (key.endsWith('_at')) {
       if (typeof value === 'string' && value.trim()) {
         picked[key] = value;
       }
-    } else if (typeof value === 'boolean') {
-      picked[key] = value;
+      continue;
     }
+    picked[key] = value;
   }
   return picked;
 }

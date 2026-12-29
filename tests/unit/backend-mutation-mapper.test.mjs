@@ -93,7 +93,7 @@ test('SYNC-03 maps trip DELETE and skips redundant owner trip_members ops', asyn
   assert.equal(member_del.requests.length, 0);
 });
 
-test('SYNC-04 filters user_references strictly to allowed DTO keys', async () => {
+test('SYNC-04 forwards dynamic user_references keys and drops invalid known fields', async () => {
   const m = await loadMapper();
   const result = m.mapCrudEntryToBackend({
     table: 'user_references',
@@ -103,7 +103,9 @@ test('SYNC-04 filters user_references strictly to allowed DTO keys', async () =>
       reference: JSON.stringify({
         tutorial_completed: true,
         tutorial_completed_at: '2026-12-27T00:00:00.000Z',
-        unknown_field: 'drop-me',
+        announced_update_2026_12_29: true,
+        announced_update_2026_12_29_at: '2026-12-29T12:08:00.000Z',
+        custom_flag: 'keep-me',
         map_tools_tutorial_completed: 'not-a-bool',
       }),
     },
@@ -116,6 +118,9 @@ test('SYNC-04 filters user_references strictly to allowed DTO keys', async () =>
       body: {
         tutorial_completed: true,
         tutorial_completed_at: '2026-12-27T00:00:00.000Z',
+        announced_update_2026_12_29: true,
+        announced_update_2026_12_29_at: '2026-12-29T12:08:00.000Z',
+        custom_flag: 'keep-me',
       },
     },
   ]);

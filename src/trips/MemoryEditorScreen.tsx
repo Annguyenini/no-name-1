@@ -76,7 +76,7 @@ export default function MemoryEditorScreen() {
     const { profile } = useProfile();
     const owner_id = profile?.id || repo.user_id;
     const [new_id] = useState(() => randomUUID());
-    const [source_menu, setSourceMenu] = useState<'library' | 'camera' | null>(null);
+    const [source_menu, setSourceMenu] = useState<'library' | 'camera' | null>(memory_id ? null : 'library');
     const [trip_name, setTripName] = useState('');
     const [uri, setUri] = useState<string | null>(null);
     const [existing_file, setExistingFile] = useState<string | null>(null);
@@ -621,8 +621,55 @@ export default function MemoryEditorScreen() {
 
     return <Page title={memory_id ? 'Edit memory' : 'New memory'} back footer={<Button title={memory_id ? 'Save changes' : 'Save to trip'} busyTitle="Saving…" busy={busy} disabled={loading || !uri} onPress={() => { void save(); }}/>}><Feedback text={message}/>
     <View style={ui.card}><Text style={ui.small}>Save to</Text><Text style={ui.title}>{trip_name || 'This trip'}</Text></View>
-    <View style={ui.row}><View style={{ flex: 1 }}><Button title="Photo library" secondary={source_menu !== 'library'} disabled={busy || loading} onPress={() => setSourceMenu(source_menu === 'library' ? null : 'library')}/></View><View style={{ flex: 1 }}><Button title="Camera" secondary={source_menu !== 'camera'} disabled={busy || loading} onPress={() => setSourceMenu(source_menu === 'camera' ? null : 'camera')}/></View></View>
-    {source_menu === 'library' && (<View style={ui.row}><View style={{ flex: 1 }}><Button title="Photo library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="Video library" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View>)}
+    <View
+      accessibilityRole="tablist"
+      style={{
+        flexDirection: 'row',
+        gap: 4,
+        padding: 4,
+        borderRadius: tokens.radius.full,
+        backgroundColor: tokens.colors.surface_subtle,
+        borderWidth: 1,
+        borderColor: tokens.colors.border,
+      }}
+    >
+      {([
+        { key: 'library', label: 'Photo library' },
+        { key: 'camera', label: 'Camera' },
+      ] as const).map((option) => {
+        const active = source_menu === option.key;
+        return (
+          <Pressable
+            key={option.key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active, disabled: busy || loading }}
+            disabled={busy || loading}
+            onPress={() => setSourceMenu(active ? null : option.key)}
+            style={{
+              flex: 1,
+              minHeight: 42,
+              borderRadius: tokens.radius.full,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: active ? tokens.colors.accent : 'transparent',
+              opacity: busy || loading ? 0.5 : 1,
+            }}
+          >
+            <Text
+              style={{
+                fontFamily: 'Nunito',
+                fontSize: 14,
+                fontWeight: '800',
+                color: active ? tokens.colors.accent_ink : tokens.colors.text_primary,
+              }}
+            >
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+    {source_menu === 'library' && (<View style={ui.row}><View style={{ flex: 1 }}><Button title="Choose photo" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'images'); }}/></View><View style={{ flex: 1 }}><Button title="Choose video" secondary disabled={busy || loading} onPress={() => { void selectMedia('library', 'videos'); }}/></View></View>)}
     {source_menu === 'camera' && (<View style={ui.row}><View style={{ flex: 1 }}><Button title="Take photo" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'picture' } })}/></View><View style={{ flex: 1 }}><Button title="Record video · 15s" secondary disabled={busy || loading} onPress={() => router.push({ pathname: '/(main)/camera', params: { trip_id, mode: 'video' } })}/></View></View>)}
     {uri ? is_video ? <TripVideo uri={uri} style={{ width: '100%', height: 250, borderRadius: 18 }}/> : (
       <View style={{ gap: 10 }}>

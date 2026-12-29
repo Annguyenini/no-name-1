@@ -65,7 +65,9 @@ export default function UpdatesScreen() {
           ]}>
           <Text style={ui.label}>{item.title}</Text>
           <Text style={ui.copy}>{item.body}</Text>
-          <Text style={ui.small}>{new Date(item.created_at).toLocaleString()} · This phone</Text>
+          <Text style={ui.small}>
+            {new Date(item.created_at).toLocaleString()} · {item.id.startsWith('announcement:') ? 'Update' : 'This phone'}
+          </Text>
         </Pressable>
       ))}
     </Page>
