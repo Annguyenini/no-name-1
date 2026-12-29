@@ -6,6 +6,7 @@ import { useThemeTokens } from '@/hooks/use-theme';
 import type { ThemeTokens } from '@/theme/tokens';
 import {
   formatAccuracyText,
+  formatMotionAccuracyRange,
   getAccuracyTone,
   type PredictedMotionState,
 } from './track-filter';
@@ -39,11 +40,11 @@ function getStateVisual(state: PredictedMotionState, tokens: ThemeTokens): State
   const c = tokens.colors;
   switch (state) {
     case 'walking':
-      return { source: clay_track_icons.walking, label: 'Walking', color: c.success, tint: c.success_soft };
+      return { source: clay_track_icons.walking, label: 'Walk / Run', color: c.success, tint: c.success_soft };
     case 'cycling':
       return {
         source: clay_track_icons.cycling,
-        label: 'Bike / Run',
+        label: 'Bike',
         color: '#D48A3B',
         tint: tokens.is_dark ? '#382C1D' : '#FBF0DC',
       };
@@ -78,7 +79,8 @@ export function TrackingStatusPill({
 
   const effective_state: PredictedMotionState = tracking_enabled ? predicted_state : 'off';
   const visual = getStateVisual(effective_state, tokens);
-  const accuracy_text = formatAccuracyText(last_accuracy);
+  const range_text = formatMotionAccuracyRange(effective_state);
+  const accuracy_text = range_text !== '—' ? range_text : formatAccuracyText(last_accuracy);
   const accuracy_tone = getAccuracyTone(last_accuracy);
 
   const dot_color =
@@ -210,7 +212,7 @@ function createStyles(tokens: ThemeTokens) {
     },
     text_col: {
       gap: 1,
-      maxWidth: 112,
+      maxWidth: 136,
       justifyContent: 'center',
       paddingVertical: 2,
     },

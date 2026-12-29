@@ -18,13 +18,14 @@ export const tracking_profiles: Record<TrackingAccuracyMode, TrackingProfileConf
   saver: {
     mode: 'saver',
     label: 'Saver',
-    time_interval_ms: 20_000,
-    distance_interval_m: 30,
+    time_interval_ms: 15_000,
+    distance_interval_m: 25,
     max_accuracy_m: 65,
-    min_move_m: 25,
-    deferred_interval_ms: 60_000,
-    deferred_distance_m: 100,
-    pauses_automatically: true,
+    min_move_m: 20,
+    deferred_interval_ms: 30_000,
+    deferred_distance_m: 50,
+    // Keep false so iOS CoreLocation doesn't permanently stop waking the app after a coffee break.
+    pauses_automatically: false,
   },
   balanced: {
     mode: 'balanced',
@@ -33,9 +34,9 @@ export const tracking_profiles: Record<TrackingAccuracyMode, TrackingProfileConf
     distance_interval_m: 15,
     max_accuracy_m: 40,
     min_move_m: 12,
-    deferred_interval_ms: 30_000,
-    deferred_distance_m: 50,
-    pauses_automatically: true,
+    deferred_interval_ms: 15_000,
+    deferred_distance_m: 25,
+    pauses_automatically: false,
   },
   high: {
     mode: 'high',
@@ -44,8 +45,8 @@ export const tracking_profiles: Record<TrackingAccuracyMode, TrackingProfileConf
     distance_interval_m: 10,
     max_accuracy_m: 25,
     min_move_m: 8,
-    deferred_interval_ms: 15_000,
-    deferred_distance_m: 25,
+    deferred_interval_ms: 5_000,
+    deferred_distance_m: 10,
     pauses_automatically: false,
   },
 };
@@ -124,10 +125,70 @@ export function predictMotionState(input: {
   if (speed_kmh === null || !Number.isFinite(speed_kmh) || speed_kmh < 1) {
     return 'stationary';
   }
-  if (speed_kmh < 8) return 'walking';
+  if (speed_kmh < 10) return 'walking';
   if (speed_kmh < 25) return 'cycling';
-  if (speed_kmh < 160) return 'driving';
+  if (speed_kmh < 500) return 'driving';
   return 'flying';
+}
+
+export interface MotionStateAccuracyRange {
+  min_m: number;
+  max_m: number;
+  label: string;
+}
+
+export const motion_state_accuracy_ranges: Record<
+  PredictedMotionState,
+  MotionStateAccuracyRange | null
+> = {
+  stationary: { min_m: 3, max_m: 7, label: '±3–7m' },
+  walking: { min_m: 5, max_m: 10, label: '±5–10m' },
+  cycling: { min_m: 5, max_m: 10, label: '±5–10m' },
+  driving: { min_m: 30, max_m: 100, label: '±30–100m' },
+  flying: { min_m: 500, max_m: 1000, label: '±500–1000m' },
+  searching: null,
+  off: null,
+};
+
+export function formatMotionAccuracyRange(state: PredictedMotionState): string {
+  return motion_state_accuracy_ranges[state]?.label ?? '—';
+}
+
+export function getEffectiveTrackingBounds(
+  mode: TrackingAccuracyMode,
+  motion_state?: PredictedMotionState,
+): { max_accuracy_m: number; min_move_m: number } {
+  const profile = tracking_profiles[mode];
+  switch (motion_state) {
+    case 'walking':
+      return {
+        max_accuracy_m: Math.max(profile.max_accuracy_m, 10),
+        min_move_m: 5,
+      };
+    case 'cycling':
+      return {
+        max_accuracy_m: Math.max(profile.max_accuracy_m, 10),
+        min_move_m: 10,
+      };
+    case 'driving':
+      return {
+        max_accuracy_m: Math.max(profile.max_accuracy_m, 100),
+        min_move_m: 30,
+      };
+    case 'flying':
+      return {
+        max_accuracy_m: Math.max(profile.max_accuracy_m, 1000),
+        min_move_m: 500,
+      };
+    case 'stationary':
+    case 'searching':
+    case 'off':
+    default:
+      return {
+        max_accuracy_m: profile.max_accuracy_m,
+        min_move_m: profile.min_move_m,
+      };
+  }
 }
 
 export function formatAccuracyText(accuracy_m: number | null): string {
@@ -147,6 +208,26 @@ export function getAccuracyTone(accuracy_m: number | null): 'good' | 'fair' | 'w
   if (accuracy_m <= 15) return 'good';
   if (accuracy_m <= 40) return 'fair';
   return 'weak';
+}
+
+export interface MotionStateDisplay {
+  label: string;
+  symbol_name: string;
+  accent_hex: string;
+}
+
+const motion_state_display_map: Record<PredictedMotionState, MotionStateDisplay> = {
+  walking: { label: 'Walk / Run', symbol_name: 'figure.walk', accent_hex: '#89B38C' },
+  cycling: { label: 'Bike', symbol_name: 'bicycle', accent_hex: '#E8B25D' },
+  driving: { label: 'Driving', symbol_name: 'car.fill', accent_hex: '#E68A62' },
+  flying: { label: 'Flying', symbol_name: 'airplane', accent_hex: '#5CB8EB' },
+  stationary: { label: 'Still', symbol_name: 'mappin.circle.fill', accent_hex: '#C5B9AB' },
+  searching: { label: 'Finding GPS', symbol_name: 'location.circle', accent_hex: '#E68A62' },
+  off: { label: 'Paused', symbol_name: 'pause.circle.fill', accent_hex: '#9A8F85' },
+};
+
+export function getMotionStateDisplay(state: PredictedMotionState): MotionStateDisplay {
+  return motion_state_display_map[state] ?? motion_state_display_map.off;
 }
 
 export interface TrackFilterDecision {
@@ -214,8 +295,9 @@ export function evaluateTrackFix(
   state: TrackFilterState,
   fix: RawLocationFix,
   mode: TrackingAccuracyMode,
+  motion_state?: PredictedMotionState,
 ): TrackFilterDecision {
-  const profile = tracking_profiles[mode];
+  const bounds = getEffectiveTrackingBounds(mode, motion_state);
   const timestamp_ms = Number.isFinite(fix.timestamp_ms) && fix.timestamp_ms > 0
     ? fix.timestamp_ms
     : Date.now();
@@ -228,7 +310,7 @@ export function evaluateTrackFix(
     return { accept: false, reason: 'invalid_coords', new_segment: false, next_state: state };
   }
 
-  if (accuracy !== null && accuracy > profile.max_accuracy_m) {
+  if (accuracy !== null && accuracy > bounds.max_accuracy_m) {
     return { accept: false, reason: 'low_accuracy', new_segment: false, next_state: state };
   }
 
@@ -316,7 +398,7 @@ export function evaluateTrackFix(
   }
 
   const deadband_m = Math.max(
-    profile.min_move_m,
+    bounds.min_move_m,
     accuracy !== null ? accuracy * 0.65 : 0,
   );
   if (distance_m < deadband_m) {

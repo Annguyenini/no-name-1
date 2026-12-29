@@ -18,7 +18,11 @@ const trip = new Table(
     trip_name: column.text,
     privacy: column.text
   },
-  { indexes: {} }
+  {
+    indexes: {
+      created_time: ['created_time'],
+    },
+  }
 );
 
 const trip_members = new Table(
@@ -28,7 +32,12 @@ const trip_members = new Table(
     user_id: column.text,
     role: column.text
   },
-  { indexes: {} }
+  {
+    indexes: {
+      trip_id: ['trip_id'],
+      user_id: ['user_id'],
+    },
+  }
 );
 
 const trip_content_card = new Table(
@@ -40,7 +49,10 @@ const trip_content_card = new Table(
     meta_data: column.text
   },
   {
-    indexes: {},
+    indexes: {
+      trip_id: ['trip_id'],
+      owner_id: ['owner_id'],
+    },
     trackPrevious: { columns: ['trip_id'] },
   }
 );
@@ -58,7 +70,10 @@ const trip_content_files = new Table(
     mime_type: column.text
   },
   {
-    indexes: {},
+    indexes: {
+      content_id: ['content_id'],
+      upload_status: ['upload_status'],
+    },
     trackPrevious: { columns: ['content_id'] },
   }
 );

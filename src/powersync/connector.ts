@@ -116,15 +116,12 @@ async function resolveMutationContext(
   return {};
 }
 
+const upload_batch_limit = 50;
+
 export const uploadMutations: MutationUploader = async ({
   database,
   abort,
 }) => {
-  const transaction = await database.getNextCrudTransaction();
-  if (!transaction) {
-    return;
-  }
-
   let last_op: CrudEntry | null = null;
 
   try {
@@ -132,86 +129,99 @@ export const uploadMutations: MutationUploader = async ({
       throw new Error('Cannot upload PowerSync mutations without an access token.');
     }
 
-    // Pre-index card -> trip_id from this transaction so child file deletes
-    // (which run before the parent card delete) still resolve :trip_id.
-    const card_trip_map = new Map<string, string>();
-    for (const entry of transaction.crud) {
-      if (entry.table === 'trip_content_card') {
-        const trip_id =
-          nonEmptyString(entry.opData?.trip_id) ??
-          nonEmptyString(entry.previousValues?.trip_id);
-        if (trip_id) {
-          card_trip_map.set(entry.id, trip_id);
+    // Drain queued CRUD ops in bounded 50-op batches so 1,000+ queued writes
+    // (e.g. from GPS tracking or offline sync) never stall memory or restart from 0.
+    while (!abort?.aborted) {
+      const batch = await database.getCrudBatch(upload_batch_limit);
+      if (!batch || batch.crud.length === 0) {
+        return;
+      }
+
+      // Pre-index card -> trip_id from this batch so child file deletes
+      // (which run before the parent card delete) still resolve :trip_id.
+      const card_trip_map = new Map<string, string>();
+      for (const entry of batch.crud) {
+        if (entry.table === 'trip_content_card') {
+          const trip_id =
+            nonEmptyString(entry.opData?.trip_id) ??
+            nonEmptyString(entry.previousValues?.trip_id);
+          if (trip_id) {
+            card_trip_map.set(entry.id, trip_id);
+          }
         }
       }
-    }
 
-    for (const entry of transaction.crud) {
-      last_op = entry;
-      const context = await resolveMutationContext(database, entry, card_trip_map);
-      const mapped = mapCrudEntryToBackend(
-        {
-          table: entry.table,
-          op: entry.op,
-          id: entry.id,
-          opData: entry.opData,
-          previousValues: entry.previousValues,
-        },
-        context,
-      );
+      for (const entry of batch.crud) {
+        if (abort?.aborted) return;
+        last_op = entry;
+        const context = await resolveMutationContext(database, entry, card_trip_map);
+        const mapped = mapCrudEntryToBackend(
+          {
+            table: entry.table,
+            op: entry.op,
+            id: entry.id,
+            opData: entry.opData,
+            previousValues: entry.previousValues,
+          },
+          context,
+        );
 
-      if (!mapped.handled) {
-        console.warn('Skipping unmapped PowerSync mutation table:', entry.table, entry.op, entry.id);
-        continue;
-      }
+        if (!mapped.handled) {
+          console.warn('Skipping unmapped PowerSync mutation table:', entry.table, entry.op, entry.id);
+          continue;
+        }
 
-      if (mapped.requests.length === 0 && mapped.skipped_reason?.startsWith('missing_')) {
-        console.warn('Skipping mutation missing parent identifier:', mapped.skipped_reason, entry.table, entry.op, entry.id);
-        continue;
-      }
+        if (mapped.requests.length === 0 && mapped.skipped_reason?.startsWith('missing_')) {
+          console.warn('Skipping mutation missing parent identifier:', mapped.skipped_reason, entry.table, entry.op, entry.id);
+          continue;
+        }
 
-      for (const req of mapped.requests) {
-        try {
-          await request<unknown>(req.path, {
-            method: req.method,
-            body: req.body,
-            authenticated: true,
-            signal: abort,
-          });
-        } catch (error: unknown) {
-          if (
-            error instanceof ApiError &&
-            req.ignore_statuses?.includes(error.status)
-          ) {
-            continue;
-          }
-          if (
-            entry.table === 'user_references' &&
-            error instanceof ApiError &&
-            isNonRetryableBackendStatus(error.status)
-          ) {
-            console.error(
-              'Skipping failed user_references backend sync so trip sync is not blocked:',
-              entry,
-              error,
-            );
-            continue;
-          }
-          if (error instanceof ApiError && isNonRetryableBackendStatus(error.status)) {
-            console.error('Data upload error - discarding:', last_op, {
+        for (const req of mapped.requests) {
+          try {
+            await request<unknown>(req.path, {
               method: req.method,
-              path: req.path,
-              status: error.status,
-              code: error.code,
+              body: req.body,
+              authenticated: true,
+              signal: abort,
             });
-            break;
+          } catch (error: unknown) {
+            if (
+              error instanceof ApiError &&
+              req.ignore_statuses?.includes(error.status)
+            ) {
+              continue;
+            }
+            if (
+              entry.table === 'user_references' &&
+              error instanceof ApiError &&
+              isNonRetryableBackendStatus(error.status)
+            ) {
+              console.error(
+                'Skipping failed user_references backend sync so trip sync is not blocked:',
+                entry,
+                error,
+              );
+              continue;
+            }
+            if (error instanceof ApiError && isNonRetryableBackendStatus(error.status)) {
+              console.error('Data upload error - discarding:', last_op, {
+                method: req.method,
+                path: req.path,
+                status: error.status,
+                code: error.code,
+              });
+              break;
+            }
+            throw error;
           }
-          throw error;
         }
       }
-    }
 
-    await transaction.complete();
+      await batch.complete();
+      if (!batch.haveMore) {
+        return;
+      }
+    }
   } catch (error: unknown) {
     console.error('PowerSync backend upload failed (will retry):', last_op, error);
     throw error;

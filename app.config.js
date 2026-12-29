@@ -42,6 +42,30 @@ const plugins = [
   'expo-video',
   '@rnmapbox/maps',
   [
+    './plugins/with-expo-widgets',
+    {
+      bundleIdentifier: 'com.nonamev1.vivu.widgets',
+      groupIdentifier: 'group.com.nonamev1.vivu',
+      enablePushNotifications: false,
+      enableAndroid: true,
+      widgets: [
+        {
+          name: 'TripTrackingWidget',
+          displayName: 'Trip Tracking',
+          description: 'Shows your active trip, motion state, GPS accuracy, and recorded points.',
+          android: {
+            minWidth: 200,
+            minHeight: 80,
+            targetCellWidth: 4,
+            targetCellHeight: 2,
+            resizeMode: 'both',
+            initialLayout: './src/map/tracking-widget.android.tsx',
+          },
+        },
+      ],
+    },
+  ],
+  [
     'expo-location',
     {
       locationWhenInUsePermission:
@@ -78,6 +102,13 @@ module.exports = {
     icon: './assets/images/icon.png',
     scheme: 'noname',
     userInterfaceStyle: 'automatic',
+    updates: {
+      url: "https://u.expo.dev/80b9fa53-2d26-4112-a790-5969a2204bf3",
+    },
+
+    runtimeVersion: {
+      policy: "appVersion",
+    },
     ios: {
       icon: './assets/images/icon.png',
       bundleIdentifier: 'com.nonamev1.vivu',

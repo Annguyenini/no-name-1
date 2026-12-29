@@ -62,6 +62,7 @@ export type InstantStickerId = BuiltInStickerId | (string & {});
 export interface StickerPlacement {
   x: number; // normalized center X inside the Polaroid card (0..1)
   y: number; // normalized center Y inside the Polaroid card (0..1)
+  scale?: number; // multiplier relative to base sticker size (1..2)
 }
 
 export interface InstantStickerOption {

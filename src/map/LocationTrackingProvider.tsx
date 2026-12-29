@@ -8,6 +8,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { randomUUID } from 'expo-crypto';
@@ -20,6 +21,9 @@ import {
   createEmptyTrackFilterState,
   default_tracking_mode,
   evaluateTrackFix,
+  formatAccuracyText,
+  formatMotionAccuracyRange,
+  getMotionStateDisplay,
   haversineMeters,
   normalizeTrackingMode,
   predictMotionState,
@@ -28,6 +32,11 @@ import {
   type TrackFilterState,
   type TrackingAccuracyMode,
 } from './track-filter';
+import {
+  endTrackingLiveActivity,
+  startOrUpdateTrackingLiveActivity,
+} from './tracking-live-activity';
+import { updateTripTrackingWidget } from './tracking-widget';
 import {
   loadPersistedTrackingState,
   savePersistedTrackingState,
@@ -55,16 +64,56 @@ const activity_type_map: Record<TrackingAccuracyMode, Location.ActivityType> = {
 let active_target: {
   enabled: boolean;
   trip_id: string | null;
+  trip_name: string | null;
   owner_id: string | null;
   accuracy_mode: TrackingAccuracyMode;
 } = {
   enabled: false,
   trip_id: null,
+  trip_name: null,
   owner_id: null,
   accuracy_mode: default_tracking_mode,
 };
 
 let active_filter_state: TrackFilterState = createEmptyTrackFilterState();
+let active_last_accuracy: number | null = null;
+let active_predicted_state: PredictedMotionState = 'off';
+let active_points_count = 0;
+
+function syncLiveActivityFromState() {
+  const effective_state: PredictedMotionState = active_target.enabled
+    ? active_predicted_state !== 'off'
+      ? active_predicted_state
+      : 'searching'
+    : 'off';
+  const display = getMotionStateDisplay(effective_state);
+  const range_text = formatMotionAccuracyRange(effective_state);
+  const accuracy_text =
+    range_text !== '—' ? range_text : formatAccuracyText(active_last_accuracy);
+  const trip_name = active_target.trip_name || (active_target.enabled ? 'Active trip' : 'No active trip');
+
+  updateTripTrackingWidget({
+    trip_name,
+    state_label: display.label,
+    accuracy_text,
+    points_count: active_points_count,
+    accent_hex: display.accent_hex,
+    tracking_enabled: active_target.enabled && Boolean(active_target.trip_id),
+  });
+
+  if (!active_target.enabled || !active_target.trip_id) {
+    return;
+  }
+  void startOrUpdateTrackingLiveActivity({
+    trip_name,
+    state: effective_state,
+    state_label: display.label,
+    accuracy_text,
+    points_count: active_points_count,
+    symbol_name: display.symbol_name,
+    accent_hex: display.accent_hex,
+  });
+}
 let on_background_point: ((point: TrackPoint) => void) | null = null;
 let on_fix_stats:
   | ((accuracy: number | null, skipped_delta: number, motion_state: PredictedMotionState) => void)
@@ -130,7 +179,7 @@ async function processLocationBatch(
 ): Promise<void> {
   if (!locations.length) return;
 
-  if (hydrate_if_missing && (!active_target.trip_id || !active_target.owner_id)) {
+  if (hydrate_if_missing && (!active_target.enabled || !active_target.trip_id || !active_target.owner_id)) {
     const persisted = await loadPersistedTrackingState();
     if (!persisted.enabled || !persisted.trip_id || !persisted.owner_id) {
       return;
@@ -138,10 +187,14 @@ async function processLocationBatch(
     active_target = {
       enabled: persisted.enabled,
       trip_id: persisted.trip_id,
+      trip_name: persisted.trip_name,
       owner_id: persisted.owner_id,
       accuracy_mode: persisted.accuracy_mode,
     };
     active_filter_state = persisted.filter_state;
+    active_last_accuracy = persisted.last_accuracy;
+    active_predicted_state = persisted.predicted_state;
+    active_points_count = persisted.points_count;
   }
 
   const { trip_id, owner_id, accuracy_mode } = active_target;
@@ -150,10 +203,13 @@ async function processLocationBatch(
   // Sort chronologically so out-of-order OS batches evaluate distance/speed accurately.
   const ordered = [...locations].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
   let skipped_delta = 0;
-  let last_accuracy: number | null = null;
-  let latest_motion_state: PredictedMotionState = active_filter_state.last_accepted
-    ? 'stationary'
-    : 'searching';
+  let last_accuracy: number | null = active_last_accuracy;
+  let latest_motion_state: PredictedMotionState =
+    active_predicted_state !== 'off'
+      ? active_predicted_state
+      : active_filter_state.last_accepted
+        ? 'stationary'
+        : 'searching';
   let state_changed = false;
 
   for (const location of ordered) {
@@ -162,7 +218,20 @@ async function processLocationBatch(
       last_accuracy = raw.accuracy;
     }
     const prev_anchor = active_filter_state.last_accepted;
-    const decision = evaluateTrackFix(active_filter_state, raw, accuracy_mode);
+    const speed_hint_state =
+      typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0
+        ? predictMotionState({
+            enabled: true,
+            speed_mps: raw.speed,
+            has_fix: true,
+          })
+        : latest_motion_state;
+    const decision = evaluateTrackFix(
+      active_filter_state,
+      raw,
+      accuracy_mode,
+      speed_hint_state,
+    );
     active_filter_state = decision.next_state;
     state_changed = true;
 
@@ -178,14 +247,22 @@ async function processLocationBatch(
     const computed_dt =
       prev_anchor && decision.point ? decision.point.timestamp_ms - prev_anchor.timestamp_ms : undefined;
 
-    latest_motion_state = predictMotionState({
-      enabled: active_target.enabled,
-      speed_mps: raw.speed,
-      reason: decision.reason,
-      has_fix: Boolean(active_filter_state.last_accepted || decision.point),
-      distance_m: computed_distance,
-      dt_ms: computed_dt,
-    });
+    // Never overwrite a valid motion state with a noisy/invalid/stale fix.
+    const should_update_state =
+      decision.accept ||
+      decision.reason === 'stationary' ||
+      (typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0);
+
+    if (should_update_state) {
+      latest_motion_state = predictMotionState({
+        enabled: active_target.enabled,
+        speed_mps: raw.speed,
+        reason: decision.reason,
+        has_fix: Boolean(active_filter_state.last_accepted || decision.point),
+        distance_m: computed_distance,
+        dt_ms: computed_dt,
+      });
+    }
 
     if (!decision.accept || !decision.point) {
       skipped_delta += 1;
@@ -194,20 +271,28 @@ async function processLocationBatch(
 
     try {
       const point = await recordTrackedLocation(trip_id, owner_id, decision.point);
+      active_points_count += 1;
       on_background_point?.(point);
     } catch {
       // Keep processing remaining fixes so a single write failure doesn't stop tracking.
     }
   }
 
+  active_last_accuracy = last_accuracy;
+  active_predicted_state = latest_motion_state;
   on_fix_stats?.(last_accuracy, skipped_delta, latest_motion_state);
 
   if (state_changed) {
+    syncLiveActivityFromState();
     await savePersistedTrackingState({
       enabled: active_target.enabled,
       trip_id,
+      trip_name: active_target.trip_name,
       owner_id,
       accuracy_mode,
+      last_accuracy: active_last_accuracy,
+      predicted_state: active_predicted_state,
+      points_count: active_points_count,
       filter_state: active_filter_state,
     });
   }
@@ -245,7 +330,9 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
   const owner_id = profile?.id || repo.user_id;
   const { effective_trip } = useCurrentTrip();
   const active_trip_id = effective_trip?.id ?? null;
+  const active_trip_name = effective_trip?.name ?? null;
 
+  const [hydrated, setHydrated] = useState(false);
   const [tracking_enabled, setTrackingEnabled] = useState(false);
   const [tracking_accuracy, setTrackingAccuracyState] =
     useState<TrackingAccuracyMode>(default_tracking_mode);
@@ -255,30 +342,9 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
   const [skipped_count, setSkippedCount] = useState(0);
   const [predicted_state, setPredictedState] = useState<PredictedMotionState>('off');
   const subscription_ref = useRef<Location.LocationSubscription | null>(null);
-  const prev_trip_id_ref = useRef<string | null>(active_trip_id);
+  const prev_trip_id_ref = useRef<string | null>(null);
 
-  // Keep both RAM target and persisted headless state in sync.
-  useEffect(() => {
-    if (prev_trip_id_ref.current !== active_trip_id) {
-      prev_trip_id_ref.current = active_trip_id;
-      active_filter_state = createEmptyTrackFilterState();
-    }
-    active_target = {
-      enabled: tracking_enabled,
-      trip_id: active_trip_id,
-      owner_id,
-      accuracy_mode: tracking_accuracy,
-    };
-    void savePersistedTrackingState({
-      enabled: tracking_enabled,
-      trip_id: active_trip_id,
-      owner_id,
-      accuracy_mode: tracking_accuracy,
-      filter_state: active_filter_state,
-    });
-  }, [active_trip_id, owner_id, tracking_accuracy, tracking_enabled]);
-
-  // Restore saved toggle, mode, and last filter anchor on startup.
+  // Restore saved toggle, mode, anchor, accuracy, and predicted state BEFORE any writes.
   useEffect(() => {
     let active = true;
     void Promise.all([
@@ -286,25 +352,97 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
       repo.getSetting(tracking_accuracy_key),
       loadPersistedTrackingState(),
     ])
-      .then(([enabled, accuracy, persisted]) => {
+      .then(([enabled_setting, accuracy_setting, persisted]) => {
         if (!active) return;
-        if (enabled === 'true') {
-          setTrackingEnabled(true);
-        }
-        if (accuracy) {
-          setTrackingAccuracyState(normalizeTrackingMode(accuracy));
-        } else if (persisted.accuracy_mode) {
-          setTrackingAccuracyState(persisted.accuracy_mode);
-        }
-        if (persisted.trip_id === active_trip_id && persisted.filter_state.last_accepted) {
+        const resolved_enabled = enabled_setting === 'true' || persisted.enabled;
+        const resolved_mode = accuracy_setting
+          ? normalizeTrackingMode(accuracy_setting)
+          : persisted.accuracy_mode;
+
+        setTrackingEnabled(resolved_enabled);
+        setTrackingAccuracyState(resolved_mode);
+        setLastAccuracy(persisted.last_accuracy);
+        setPredictedState(
+          resolved_enabled
+            ? persisted.predicted_state !== 'off'
+              ? persisted.predicted_state
+              : 'searching'
+            : 'off',
+        );
+
+        active_last_accuracy = persisted.last_accuracy;
+        active_predicted_state = resolved_enabled ? persisted.predicted_state : 'off';
+        active_points_count = persisted.points_count;
+        if (persisted.filter_state.last_accepted) {
           active_filter_state = persisted.filter_state;
+          prev_trip_id_ref.current = persisted.trip_id;
         }
+        setHydrated(true);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setHydrated(true);
+      });
     return () => {
       active = false;
     };
-  }, [active_trip_id, repo]);
+  }, [repo]);
+
+  // Keep both RAM target and persisted headless state in sync ONLY after hydration finishes.
+  useEffect(() => {
+    if (!hydrated) return;
+    if (prev_trip_id_ref.current && active_trip_id && prev_trip_id_ref.current !== active_trip_id) {
+      active_filter_state = createEmptyTrackFilterState();
+    }
+    if (active_trip_id) {
+      prev_trip_id_ref.current = active_trip_id;
+    }
+
+    const next_state: PredictedMotionState = tracking_enabled
+      ? predicted_state !== 'off'
+        ? predicted_state
+        : 'searching'
+      : 'off';
+
+    active_target = {
+      enabled: tracking_enabled,
+      trip_id: active_trip_id,
+      trip_name: active_trip_name,
+      owner_id,
+      accuracy_mode: tracking_accuracy,
+    };
+    active_predicted_state = next_state;
+    active_last_accuracy = last_accuracy;
+    active_points_count = track_points.length;
+
+    if (tracking_enabled && active_trip_id) {
+      syncLiveActivityFromState();
+    } else {
+      syncLiveActivityFromState();
+      void endTrackingLiveActivity();
+    }
+
+    void savePersistedTrackingState({
+      enabled: tracking_enabled,
+      trip_id: active_trip_id,
+      trip_name: active_trip_name,
+      owner_id,
+      accuracy_mode: tracking_accuracy,
+      last_accuracy,
+      predicted_state: next_state,
+      points_count: track_points.length,
+      filter_state: active_filter_state,
+    });
+  }, [
+    active_trip_id,
+    active_trip_name,
+    hydrated,
+    last_accuracy,
+    owner_id,
+    predicted_state,
+    track_points.length,
+    tracking_accuracy,
+    tracking_enabled,
+  ]);
 
   // Load persisted track points whenever the active trip changes.
   useEffect(() => {
@@ -323,13 +461,52 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     };
   }, [active_trip_id, repo]);
 
+  // Sync latest headless background state and refresh one live fix whenever the app returns to foreground.
+  useEffect(() => {
+    if (!hydrated) return;
+    const handleAppState = (next_app_state: AppStateStatus) => {
+      if (next_app_state !== 'active') return;
+      void (async () => {
+        const persisted = await loadPersistedTrackingState();
+        if (persisted.trip_id === active_trip_id) {
+          active_filter_state = persisted.filter_state;
+          active_last_accuracy = persisted.last_accuracy;
+          active_predicted_state = persisted.predicted_state;
+          setLastAccuracy(persisted.last_accuracy);
+          if (tracking_enabled) {
+            setPredictedState(
+              persisted.predicted_state !== 'off' ? persisted.predicted_state : 'searching',
+            );
+          }
+        }
+        if (active_trip_id) {
+          const rows = await repo.listTrackPoints(active_trip_id).catch(() => null);
+          if (rows) setTrackPoints(rows);
+        }
+        if (tracking_enabled && active_trip_id && owner_id) {
+          const fresh =
+            (await Location.getLastKnownPositionAsync({ maxAge: 10_000 }).catch(() => null)) ??
+            (await Location.getCurrentPositionAsync({
+              accuracy: accuracy_map[tracking_accuracy],
+            }).catch(() => null));
+          if (fresh) {
+            await processLocationBatch([fresh], false);
+          }
+        }
+      })();
+    };
+    const sub = AppState.addEventListener('change', handleAppState);
+    return () => {
+      sub.remove();
+    };
+  }, [active_trip_id, hydrated, owner_id, repo, tracking_accuracy, tracking_enabled]);
+
   // Manage background TaskManager tracking (with foreground fallback) while tracking is enabled.
   useEffect(() => {
+    if (!hydrated) return;
     let active = true;
 
-    async function stopTracking() {
-      on_background_point = null;
-      on_fix_stats = null;
+    async function stopBackgroundService() {
       if (subscription_ref.current) {
         subscription_ref.current.remove();
         subscription_ref.current = null;
@@ -345,7 +522,9 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     }
 
     if (!tracking_enabled || !active_trip_id || !owner_id) {
-      void stopTracking();
+      on_background_point = null;
+      on_fix_stats = null;
+      void stopBackgroundService();
       return () => {
         active = false;
       };
@@ -361,6 +540,7 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
         if (!fg.granted) {
           setTrackingError('Location permission is required for tracking.');
           setTrackingEnabled(false);
+          setPredictedState('off');
           void repo.setSetting(tracking_setting_key, 'false').catch(() => undefined);
           return;
         }
@@ -393,6 +573,8 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
 
         if (bg?.granted) {
           try {
+            // Restart background location updates cleanly with the latest profile options
+            // (pausesUpdatesAutomatically: false prevents CoreLocation from locking after a stop).
             await Location.startLocationUpdatesAsync(background_location_task, {
               accuracy: accuracy_map[tracking_accuracy],
               timeInterval: profile_cfg.time_interval_ms,
@@ -407,6 +589,13 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
                 notificationBody: `Smart ${profile_cfg.label.toLowerCase()} mode is recording movement.`,
               },
             });
+            // Grab one immediate fix so the UI state icon updates right away instead of waiting for deferral.
+            const immediate = await Location.getLastKnownPositionAsync({ maxAge: 10_000 }).catch(
+              () => null,
+            );
+            if (immediate && active) {
+              void processLocationBatch([immediate], false);
+            }
             return;
           } catch {
             // Fall back to foreground watchPositionAsync if native background service isn't rebuilt yet.
@@ -438,15 +627,23 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
             failure instanceof Error ? failure.message : 'Unable to start location tracking.',
           );
           setTrackingEnabled(false);
+          setPredictedState('off');
         }
       }
     })();
 
     return () => {
       active = false;
-      void stopTracking();
+      on_background_point = null;
+      on_fix_stats = null;
+      // Only remove the foreground JS subscription on unmount/re-run; keep the native
+      // background task alive while tracking_enabled is true so state keeps updating!
+      if (subscription_ref.current) {
+        subscription_ref.current.remove();
+        subscription_ref.current = null;
+      }
     };
-  }, [active_trip_id, owner_id, repo, tracking_accuracy, tracking_enabled]);
+  }, [active_trip_id, hydrated, owner_id, repo, tracking_accuracy, tracking_enabled]);
 
   const toggleTracking = useCallback(async () => {
     const next = !tracking_enabled;
@@ -456,6 +653,8 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
       setPredictedState('searching');
     } else {
       setPredictedState('off');
+      active_target.enabled = false;
+      active_predicted_state = 'off';
     }
     setTrackingEnabled(next);
     await repo.setSetting(tracking_setting_key, next ? 'true' : 'false').catch(() => undefined);
@@ -475,19 +674,28 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
       await repo.clearTrackPoints(trip_id);
       if (trip_id === active_trip_id) {
         active_filter_state = createEmptyTrackFilterState();
+        active_last_accuracy = null;
+        active_points_count = 0;
+        active_predicted_state = tracking_enabled ? 'searching' : 'off';
         setTrackPoints([]);
         setSkippedCount(0);
         setLastAccuracy(null);
+        setPredictedState(active_predicted_state);
+        syncLiveActivityFromState();
         void savePersistedTrackingState({
           enabled: tracking_enabled,
           trip_id: active_trip_id,
+          trip_name: active_trip_name,
           owner_id,
           accuracy_mode: tracking_accuracy,
+          last_accuracy: null,
+          predicted_state: active_predicted_state,
+          points_count: 0,
           filter_state: active_filter_state,
         });
       }
     },
-    [active_trip_id, owner_id, repo, tracking_accuracy, tracking_enabled],
+    [active_trip_id, active_trip_name, owner_id, repo, tracking_accuracy, tracking_enabled],
   );
 
   const visible_points = useMemo(

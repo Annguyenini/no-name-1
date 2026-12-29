@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
@@ -10,14 +11,12 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
 import {
   Canvas,
   Fill,
@@ -36,7 +35,10 @@ import {
 import { resolveInstantSticker } from './instant-stickers';
 import {
   clampStickerCenterPx,
+  clampStickerScale,
   isValidStickerPlacement,
+  max_sticker_scale,
+  min_sticker_scale,
 } from './sticker-placement';
 import { getLensRuntimeEffect } from './lens-shader';
 import type {
@@ -49,7 +51,6 @@ import type {
 
 const preview_sticker_size = 56;
 const preview_sticker_hit_size = 72;
-const preview_sticker_half = preview_sticker_size * 0.45;
 
 interface LensPreviewProps {
   uri: string;
@@ -136,6 +137,8 @@ export function LensPreview({
     [instant_sticker, custom_stickers],
   );
 
+  const saved_sticker_scale = clampStickerScale(sticker_placement?.scale);
+
   const sticker_center = useMemo(() => {
     if (outer_size.width <= 0 || outer_size.height <= 0) {
       return { x: 0, y: 0 };
@@ -151,42 +154,45 @@ export function LensPreview({
       raw_cy,
       outer_size.width,
       outer_size.height,
-      preview_sticker_size,
+      preview_sticker_size * saved_sticker_scale,
     );
-  }, [outer_size.width, outer_size.height, sticker_placement]);
+  }, [outer_size.width, outer_size.height, sticker_placement, saved_sticker_scale]);
 
   const sticker_x = useSharedValue(sticker_center.x);
   const sticker_y = useSharedValue(sticker_center.y);
   const sticker_scale = useSharedValue(1);
+  const user_scale = useSharedValue(saved_sticker_scale);
+  const pinch_start_dist = useSharedValue(0);
+  const pinch_start_scale = useSharedValue(saved_sticker_scale);
+  const is_dragging = useSharedValue(false);
   const start_x = useSharedValue(sticker_center.x);
   const start_y = useSharedValue(sticker_center.y);
-  const box_w_shared = useSharedValue(outer_size.width);
-  const box_h_shared = useSharedValue(outer_size.height);
-  const is_dragging = useSharedValue(false);
-
-  useEffect(() => {
-    box_w_shared.set(outer_size.width);
-    box_h_shared.set(outer_size.height);
-  }, [outer_size.width, outer_size.height, box_w_shared, box_h_shared]);
 
   useEffect(() => {
     if (!is_dragging.get() && outer_size.width > 0 && outer_size.height > 0) {
       sticker_x.set(sticker_center.x);
       sticker_y.set(sticker_center.y);
+      user_scale.set(saved_sticker_scale);
     }
   }, [
     sticker_center.x,
     sticker_center.y,
+    saved_sticker_scale,
     outer_size.width,
     outer_size.height,
     is_dragging,
     sticker_x,
     sticker_y,
+    user_scale,
   ]);
 
   const commitPlacement = useCallback(
-    (norm_x: number, norm_y: number) => {
-      onStickerPlacementChange?.({ x: norm_x, y: norm_y });
+    (norm_x: number, norm_y: number, scale: number) => {
+      onStickerPlacementChange?.({
+        x: norm_x,
+        y: norm_y,
+        scale: Number(clampStickerScale(scale).toFixed(3)),
+      });
     },
     [onStickerPlacementChange],
   );
@@ -200,59 +206,158 @@ export function LensPreview({
       onStickerPlacementChange,
   );
 
-  // Run the entire drag on the native UI thread via RNGH v3 + Reanimated worklets
-  // so movement stays at 60/120fps and locks out parent ScrollView scrolling.
-  const pan_gesture = usePanGesture({
-    enabled: can_drag_sticker,
-    minDistance: 0,
-    maxPointers: 1,
-    hitSlop: 8,
-    cancelsTouchesInView: true,
-    cancelsJSResponder: true,
-    onBegin: () => {
-      'worklet';
-      is_dragging.set(true);
-      start_x.set(sticker_x.get());
-      start_y.set(sticker_y.get());
-      sticker_scale.set(
-        withSpring(1.12, { damping: 16, stiffness: 360, reduceMotion: ReduceMotion.System }),
-      );
-    },
-    onUpdate: (event) => {
-      'worklet';
-      const w = Math.max(1, box_w_shared.get());
-      const h = Math.max(1, box_h_shared.get());
-      const min_x = Math.min(preview_sticker_half, w / 2);
-      const max_x = Math.max(min_x, w - preview_sticker_half);
-      const min_y = Math.min(preview_sticker_half, h / 2);
-      const max_y = Math.max(min_y, h - preview_sticker_half);
-      const next_x = Math.max(min_x, Math.min(max_x, start_x.get() + event.translationX));
-      const next_y = Math.max(min_y, Math.min(max_y, start_y.get() + event.translationY));
-      sticker_x.set(next_x);
-      sticker_y.set(next_y);
-    },
-    onFinalize: () => {
-      'worklet';
-      is_dragging.set(false);
-      sticker_scale.set(
-        withSpring(1, { damping: 16, stiffness: 340, reduceMotion: ReduceMotion.System }),
-      );
-      const w = box_w_shared.get();
-      const h = box_h_shared.get();
-      if (w > 0 && h > 0) {
-        const norm_x = Math.max(0, Math.min(1, sticker_x.get() / w));
-        const norm_y = Math.max(0, Math.min(1, sticker_y.get() / h));
-        scheduleOnRN(commitPlacement, norm_x, norm_y);
-      }
-    },
-  });
+  const box_width = outer_size.width;
+  const box_height = outer_size.height;
 
-  const sticker_animated_style = useAnimatedStyle(() => ({
+  // Use PanResponder (window-space dx/dy) driving Reanimated shared values directly.
+  // Avoids RNGH v3 GestureDetector/rotation coordinate bugs on iOS while keeping 60/120fps
+  // UI-thread motion (zero React setState calls during drag) and locking out ScrollView/compare.
+  const pan_responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => can_drag_sticker,
+        onStartShouldSetPanResponderCapture: () => can_drag_sticker,
+        onMoveShouldSetPanResponder: () => can_drag_sticker,
+        onMoveShouldSetPanResponderCapture: () => can_drag_sticker,
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
+        onPanResponderGrant: (event) => {
+          is_dragging.set(true);
+          onComparingChange(false);
+          start_x.set(sticker_x.get());
+          start_y.set(sticker_y.get());
+          pinch_start_scale.set(user_scale.get());
+          const touches = event.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            pinch_start_dist.set(
+              Math.hypot(
+                touches[1].pageX - touches[0].pageX,
+                touches[1].pageY - touches[0].pageY,
+              ),
+            );
+          } else {
+            pinch_start_dist.set(0);
+          }
+          sticker_scale.set(
+            withSpring(1.12, { damping: 16, stiffness: 360, reduceMotion: ReduceMotion.System }),
+          );
+        },
+        onPanResponderMove: (event, gesture) => {
+          if (box_width <= 0 || box_height <= 0) return;
+          const touches = event.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            const dist = Math.hypot(
+              touches[1].pageX - touches[0].pageX,
+              touches[1].pageY - touches[0].pageY,
+            );
+            if (pinch_start_dist.get() <= 0) {
+              pinch_start_dist.set(dist);
+              pinch_start_scale.set(user_scale.get());
+              return;
+            }
+            const next_scale = clampStickerScale(
+              pinch_start_scale.get() * (dist / Math.max(1, pinch_start_dist.get())),
+            );
+            user_scale.set(next_scale);
+            const clamped = clampStickerCenterPx(
+              sticker_x.get(),
+              sticker_y.get(),
+              box_width,
+              box_height,
+              preview_sticker_size * next_scale,
+            );
+            sticker_x.set(clamped.x);
+            sticker_y.set(clamped.y);
+            return;
+          }
+          pinch_start_dist.set(0);
+          const clamped = clampStickerCenterPx(
+            start_x.get() + gesture.dx,
+            start_y.get() + gesture.dy,
+            box_width,
+            box_height,
+            preview_sticker_size * user_scale.get(),
+          );
+          sticker_x.set(clamped.x);
+          sticker_y.set(clamped.y);
+        },
+        onPanResponderRelease: () => {
+          is_dragging.set(false);
+          pinch_start_dist.set(0);
+          sticker_scale.set(
+            withSpring(1, { damping: 16, stiffness: 340, reduceMotion: ReduceMotion.System }),
+          );
+          if (box_width > 0 && box_height > 0) {
+            const norm_x = Math.max(0, Math.min(1, sticker_x.get() / box_width));
+            const norm_y = Math.max(0, Math.min(1, sticker_y.get() / box_height));
+            commitPlacement(norm_x, norm_y, user_scale.get());
+          }
+        },
+        onPanResponderTerminate: () => {
+          is_dragging.set(false);
+          pinch_start_dist.set(0);
+          sticker_scale.set(
+            withSpring(1, { damping: 16, stiffness: 340, reduceMotion: ReduceMotion.System }),
+          );
+          if (box_width > 0 && box_height > 0) {
+            const norm_x = Math.max(0, Math.min(1, sticker_x.get() / box_width));
+            const norm_y = Math.max(0, Math.min(1, sticker_y.get() / box_height));
+            commitPlacement(norm_x, norm_y, user_scale.get());
+          }
+        },
+      }),
+    [
+      can_drag_sticker,
+      box_width,
+      box_height,
+      commitPlacement,
+      onComparingChange,
+      is_dragging,
+      start_x,
+      start_y,
+      sticker_x,
+      sticker_y,
+      sticker_scale,
+      user_scale,
+      pinch_start_dist,
+      pinch_start_scale,
+    ],
+  );
+
+  const stepStickerScale = useCallback(
+    (delta: number) => {
+      if (box_width <= 0 || box_height <= 0) return;
+      const next_scale = clampStickerScale(Number((saved_sticker_scale + delta).toFixed(2)));
+      const clamped = clampStickerCenterPx(
+        sticker_x.get(),
+        sticker_y.get(),
+        box_width,
+        box_height,
+        preview_sticker_size * next_scale,
+      );
+      user_scale.set(next_scale);
+      sticker_x.set(clamped.x);
+      sticker_y.set(clamped.y);
+      commitPlacement(
+        Math.max(0, Math.min(1, clamped.x / box_width)),
+        Math.max(0, Math.min(1, clamped.y / box_height)),
+        next_scale,
+      );
+    },
+    [box_width, box_height, saved_sticker_scale, sticker_x, sticker_y, user_scale, commitPlacement],
+  );
+
+  const sticker_position_style = useAnimatedStyle(() => ({
     transform: [
       { translateX: sticker_x.get() - preview_sticker_hit_size / 2 },
       { translateY: sticker_y.get() - preview_sticker_hit_size / 2 },
+    ],
+  }));
+
+  const sticker_visual_style = useAnimatedStyle(() => ({
+    transform: [
       { rotate: '-8deg' },
-      { scale: sticker_scale.get() },
+      { scale: user_scale.get() * sticker_scale.get() },
     ],
   }));
 
@@ -266,7 +371,9 @@ export function LensPreview({
         accessibilityRole="image"
         accessibilityLabel="Captured photo preview. Press and hold to compare with original."
         disabled={disabled}
-        onPressIn={() => onComparingChange(true)}
+        onPressIn={() => {
+          if (!is_dragging.get()) onComparingChange(true);
+        }}
         onPressOut={() => onComparingChange(false)}
         style={styles.pressable_fill}
       >
@@ -339,22 +446,52 @@ export function LensPreview({
         )}
       </Pressable>
 
-      {show_polaroid && selected_sticker.source && outer_size.width > 0 && outer_size.height > 0 && (
-        <GestureDetector gesture={pan_gesture}>
-          <Animated.View
-            accessible
-            accessibilityRole="adjustable"
-            accessibilityLabel={`${selected_sticker.label} sticker. Drag to move anywhere on the photo.`}
-            pointerEvents={can_drag_sticker ? 'auto' : 'none'}
-            style={[styles.polaroid_sticker_hit, sticker_animated_style]}
+      {can_drag_sticker && (
+        <View style={styles.sticker_zoom_pill}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Shrink sticker"
+            disabled={saved_sticker_scale <= min_sticker_scale}
+            onPress={() => stepStickerScale(-0.25)}
+            style={[
+              styles.sticker_zoom_btn,
+              saved_sticker_scale <= min_sticker_scale && styles.sticker_zoom_btn_disabled,
+            ]}
           >
+            <Text style={styles.sticker_zoom_text}>−</Text>
+          </Pressable>
+          <Text style={styles.sticker_zoom_value}>{saved_sticker_scale.toFixed(2).replace(/\.?0+$/, '')}×</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Enlarge sticker"
+            disabled={saved_sticker_scale >= max_sticker_scale}
+            onPress={() => stepStickerScale(0.25)}
+            style={[
+              styles.sticker_zoom_btn,
+              saved_sticker_scale >= max_sticker_scale && styles.sticker_zoom_btn_disabled,
+            ]}
+          >
+            <Text style={styles.sticker_zoom_text}>+</Text>
+          </Pressable>
+        </View>
+      )}
+      {show_polaroid && selected_sticker.source && outer_size.width > 0 && outer_size.height > 0 && (
+        <Animated.View
+          {...pan_responder.panHandlers}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel={`${selected_sticker.label} sticker. Drag to move anywhere on the photo.`}
+          pointerEvents={can_drag_sticker ? 'auto' : 'none'}
+          style={[styles.polaroid_sticker_hit, sticker_position_style]}
+        >
+          <Animated.View style={sticker_visual_style}>
             <Image
               source={selected_sticker.source}
               contentFit="contain"
               style={styles.polaroid_sticker_image}
             />
           </Animated.View>
-        </GestureDetector>
+        </Animated.View>
       )}
     </View>
   );
@@ -424,6 +561,44 @@ const styles = StyleSheet.create({
   polaroid_sticker_image: {
     width: preview_sticker_size,
     height: preview_sticker_size,
+  },
+  sticker_zoom_pill: {
+    position: 'absolute',
+    top: 20,
+    left: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: 'rgba(20, 23, 21, 0.72)',
+    zIndex: 25,
+    elevation: 7,
+  },
+  sticker_zoom_btn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sticker_zoom_btn_disabled: {
+    opacity: 0.35,
+  },
+  sticker_zoom_text: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#F7F1E8',
+    lineHeight: 17,
+  },
+  sticker_zoom_value: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#F7F1E8',
+    minWidth: 30,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   ccd_hud: {
     position: 'absolute',

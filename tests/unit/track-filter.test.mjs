@@ -136,8 +136,13 @@ test('TRACK-06 predicts motion state and formats accuracy cleanly', async () => 
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: null, has_fix: false }), 'searching');
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: 0.2, has_fix: true }), 'stationary');
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: 1.4, has_fix: true }), 'walking');
+  assert.equal(m.predictMotionState({ enabled: true, speed_mps: 2.6, has_fix: true }), 'walking'); // ~9.4 km/h
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: 4.5, has_fix: true }), 'cycling');
+  assert.equal(m.predictMotionState({ enabled: true, speed_mps: 6.1, has_fix: true }), 'cycling'); // ~22 km/h
+  assert.equal(m.predictMotionState({ enabled: true, speed_mps: 7.0, has_fix: true }), 'driving'); // ~25.2 km/h
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: 18, has_fix: true }), 'driving');
+  assert.equal(m.predictMotionState({ enabled: true, speed_mps: 125, has_fix: true }), 'driving'); // 450 km/h
+  assert.equal(m.predictMotionState({ enabled: true, speed_mps: 138.9, has_fix: true }), 'flying'); // 500 km/h
   assert.equal(m.predictMotionState({ enabled: true, speed_mps: 200, has_fix: true }), 'flying');
   assert.equal(
     m.predictMotionState({ enabled: true, speed_mps: null, has_fix: true, reason: 'stationary' }),
@@ -148,4 +153,67 @@ test('TRACK-06 predicts motion state and formats accuracy cleanly', async () => 
   assert.equal(m.getAccuracyTone(10), 'good');
   assert.equal(m.getAccuracyTone(28), 'fair');
   assert.equal(m.getAccuracyTone(60), 'weak');
+});
+
+test('TRACK-07 profiles keep pauses_automatically false so OS does not freeze updates after a stop', async () => {
+  const m = await loadFilter();
+  for (const mode of ['saver', 'balanced', 'high']) {
+    assert.equal(m.tracking_profiles[mode].pauses_automatically, false, `${mode} must not auto-pause`);
+  }
+});
+
+test('TRACK-08 applies motion-state accuracy ranges for display and GPS filtering', async () => {
+  const m = await loadFilter();
+  assert.equal(m.formatMotionAccuracyRange('stationary'), '±3–7m');
+  assert.equal(m.formatMotionAccuracyRange('walking'), '±5–10m');
+  assert.equal(m.formatMotionAccuracyRange('cycling'), '±5–10m');
+  assert.equal(m.formatMotionAccuracyRange('driving'), '±30–100m');
+  assert.equal(m.formatMotionAccuracyRange('flying'), '±500–1000m');
+  assert.equal(m.formatMotionAccuracyRange('searching'), '—');
+  assert.equal(m.formatMotionAccuracyRange('off'), '—');
+
+  assert.deepEqual(m.getEffectiveTrackingBounds('high', 'walking'), {
+    max_accuracy_m: 25,
+    min_move_m: 5,
+  });
+  assert.deepEqual(m.getEffectiveTrackingBounds('high', 'cycling'), {
+    max_accuracy_m: 25,
+    min_move_m: 10,
+  });
+  assert.deepEqual(m.getEffectiveTrackingBounds('high', 'driving'), {
+    max_accuracy_m: 100,
+    min_move_m: 30,
+  });
+  assert.deepEqual(m.getEffectiveTrackingBounds('saver', 'flying'), {
+    max_accuracy_m: 1000,
+    min_move_m: 500,
+  });
+
+  const t0 = 1_700_000_000_000;
+  // Driving accepts a 80m fix that would normally be rejected by high (25m cap).
+  const driving_fix = m.evaluateTrackFix(
+    m.createEmptyTrackFilterState(),
+    { latitude: 37.7749, longitude: -122.4194, accuracy: 80, altitude: null, speed: 20, timestamp_ms: t0 },
+    'high',
+    'driving',
+  );
+  assert.equal(driving_fix.accept, true);
+
+  // Flying accepts a 700m cabin fix and skips a 120m move (< 500m deadband).
+  const flying_first = m.evaluateTrackFix(
+    m.createEmptyTrackFilterState(),
+    { latitude: 37.7749, longitude: -122.4194, accuracy: 700, altitude: null, speed: 220, timestamp_ms: t0 },
+    'saver',
+    'flying',
+  );
+  assert.equal(flying_first.accept, true);
+
+  const flying_small = m.evaluateTrackFix(
+    flying_first.next_state,
+    { latitude: 37.7760, longitude: -122.4194, accuracy: 600, altitude: null, speed: 220, timestamp_ms: t0 + 10_000 },
+    'saver',
+    'flying',
+  );
+  assert.equal(flying_small.accept, false);
+  assert.equal(flying_small.reason, 'stationary');
 });

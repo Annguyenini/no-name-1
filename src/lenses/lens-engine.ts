@@ -15,6 +15,7 @@ import {
 import { getInstantSticker } from './instant-stickers';
 import {
   clampStickerCenterPx,
+  clampStickerScale,
   isValidStickerPlacement,
 } from './sticker-placement';
 import {
@@ -263,8 +264,10 @@ export async function exportLensedPhoto(input: LensExportInput): Promise<LensExp
           const sticker_data = await Skia.Data.fromURI(sticker_uri);
           const sticker_image = Skia.Image.MakeImageFromEncoded(sticker_data);
           if (sticker_image) {
-            const sticker_size = Math.round(Math.min(out_w * 0.2, bottom_pad * 1.15));
+            const base_sticker_size = Math.min(out_w * 0.2, bottom_pad * 1.15);
             const placement = input.instant_sticker_placement;
+            const sticker_scale = clampStickerScale(placement?.scale);
+            const sticker_size = Math.round(base_sticker_size * sticker_scale);
             const raw_center_x = isValidStickerPlacement(placement)
               ? placement.x * out_w
               : out_w - side_pad - Math.round(sticker_size * 0.52);

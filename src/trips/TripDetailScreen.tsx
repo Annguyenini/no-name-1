@@ -66,15 +66,18 @@ export default function TripDetailScreen() {
   const { data: trip_rows, isLoading: trip_loading, error: trip_error } = useQuery<PowerSyncTripRow>(
     'SELECT id, image_cover_key, created_time, ended_time, trip_name, privacy FROM trip WHERE id = ?',
     [id],
+    { throttleMs: 350, active: Boolean(id) },
   );
   const { data: card_rows, isLoading: cards_loading, error: cards_error } = useQuery<PowerSyncTripContentCardRow>(
     list_trip_content_cards_sql,
     [id],
+    { throttleMs: 350, active: Boolean(id) },
   );
 
   const { data: file_rows, isLoading: files_loading, error: files_error } = useQuery<PowerSyncTripContentFileRow>(
     list_trip_files_sql,
     [id],
+    { throttleMs: 350, active: Boolean(id) },
   );
 
   // Merge cards and files into one map keyed by card ID.
@@ -621,7 +624,7 @@ export default function TripDetailScreen() {
             <Text style={ui.label}>⌖ {track_memories.length} tracked route {track_memories.length === 1 ? 'point' : 'points'}</Text>
             <Text style={ui.small}>{show_track_points ? 'Hide ⌃' : 'Show ⌄'}</Text>
           </Pressable>
-          {show_track_points && track_memories.map(point => (
+          {show_track_points && track_memories.slice(0, 100).map(point => (
             <View key={point.id} style={[ui.row, { justifyContent: 'space-between', paddingVertical: 2 }]}>
               <Text numberOfLines={1} style={[ui.small, { flex: 1 }]}>{point.latitude !== null ? `${point.latitude.toFixed(5)}, ${point.longitude!.toFixed(5)}` : 'No coords'} · {point.created_at ? new Date(point.created_at).toLocaleTimeString() : ''}</Text>
               <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
@@ -634,6 +637,9 @@ export default function TripDetailScreen() {
               </View>
             </View>
           ))}
+          {show_track_points && track_memories.length > 100 && (
+            <Text style={ui.small}>Showing first 100 of {track_memories.length} tracked points.</Text>
+          )}
         </View>
       )}
       {(!data.trip.end_date || Date.parse(data.trip.end_date) > now_ms) && (
