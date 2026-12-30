@@ -51,6 +51,7 @@ const session_verify_timeout_ms = 8_000;
 
 
 configureApi(backend_url);
+console.log(backend_url)
 export function useAuthSession(){
     return useSyncExternalStore(subscribeAuth, getAuthState, getAuthState);
 }

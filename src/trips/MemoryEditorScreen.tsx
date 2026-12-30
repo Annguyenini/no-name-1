@@ -63,6 +63,7 @@ import {
 import { StickerMakerModal, useCustomStickers } from '@/stickers';
 import { Button, Feedback, Field, Page, useUiStyles } from '@/features/ui';
 import { TripDateTimeField } from './TripDateTimeField';
+import { decodeLatLngToPlace } from '@/map/reverse-geocode';
 export default function MemoryEditorScreen() {
     const tokens = useThemeTokens();
     const { styles: ui } = useUiStyles();
@@ -89,6 +90,8 @@ export default function MemoryEditorScreen() {
         latitude: number;
         longitude: number;
     } | null>(null);
+    const [location_name, setLocationName] = useState<string | null>(null);
+    const [geocoding_location, setGeocodingLocation] = useState(false);
     const [busy, setBusy] = useState(false);
     const [loading, setLoading] = useState(true);
     const [card_point, setCardPoint] = useState<{ latitude: number; longitude: number } | null>(null);
@@ -244,6 +247,21 @@ export default function MemoryEditorScreen() {
                                 : null;
                         setCardPoint(loaded_point);
                         setPoint(loaded_point);
+                        const saved_location_name =
+                            typeof card.meta_data.location_name === 'string' && card.meta_data.location_name.trim()
+                                ? card.meta_data.location_name.trim()
+                                : null;
+                        setLocationName(saved_location_name);
+                        if (loaded_point && !saved_location_name) {
+                            setGeocodingLocation(true);
+                            void decodeLatLngToPlace(loaded_point)
+                                .then((decoded) => {
+                                    if (active && decoded) setLocationName(decoded);
+                                })
+                                .finally(() => {
+                                    if (active) setGeocodingLocation(false);
+                                });
+                        }
 
                         const raw_original = card.meta_data.original_local_file_name ?? null;
                         const resolved_original_uri = originalMediaUri(repo.scope, raw_original);
@@ -322,7 +340,24 @@ export default function MemoryEditorScreen() {
                 setSource(next_source);
                 setIsVideo(media_type === 'videos' || asset.type === 'video');
                 setCapturedAt(current => card_captured_at ?? current ?? (next_source === 'camera' ? new Date().toISOString() : null));
-                setPoint(current => card_point ?? extractAssetLocation(asset) ?? current);
+                const extracted_point = extractAssetLocation(asset);
+                const next_point = card_point ?? extracted_point;
+                setPoint(current => next_point ?? current);
+                if (next_point) {
+                    setLocationName(null);
+                    setGeocodingLocation(true);
+                    void decodeLatLngToPlace(next_point)
+                        .then((decoded) => {
+                            if (mounted.current && decoded) {
+                                setLocationName(decoded);
+                            }
+                        })
+                        .finally(() => {
+                            if (mounted.current) {
+                                setGeocodingLocation(false);
+                            }
+                        });
+                }
                 resetLensState();
             }
             else
@@ -365,8 +400,17 @@ export default function MemoryEditorScreen() {
                 throw new Error('Location access is off. You can still save this photo without a location.');
             }
             const value = await Promise.race([Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('No location was received. You can still save without it.')), 12000))]);
-            if (mounted.current)
-                setPoint({ latitude: value.coords.latitude, longitude: value.coords.longitude });
+            if (mounted.current) {
+                const coords = { latitude: value.coords.latitude, longitude: value.coords.longitude };
+                setPoint(coords);
+                setLocationName(null);
+                setGeocodingLocation(true);
+                const decoded = await decodeLatLngToPlace(coords);
+                if (mounted.current) {
+                    setLocationName(decoded);
+                    setGeocodingLocation(false);
+                }
+            }
         }
         catch (failure) {
             if (mounted.current)
@@ -491,6 +535,7 @@ export default function MemoryEditorScreen() {
                 ...(card_created_at ? { created_at: card_created_at } : {}),
                 latitude: point?.latitude ?? null,
                 longitude: point?.longitude ?? null,
+                location_name: point ? location_name : null,
                 lens_id: next_lens_id,
                 lens_params: next_lens_params,
                 instant_sticker: next_instant_sticker,
@@ -778,9 +823,51 @@ export default function MemoryEditorScreen() {
       }}
       disabled={busy || loading}
     />
-    <View style={ui.card}><Text style={ui.label}>{point ? 'Location attached' : 'No location attached'}</Text>{point && <Text style={ui.copy}>{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</Text>}
-      {card_point && <Button title={`Use card location (${card_point.latitude.toFixed(4)}, ${card_point.longitude.toFixed(4)})`} secondary disabled={busy || loading} onPress={() => setPoint(card_point)}/>}
-      <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>{point && <Button title="Remove location" secondary disabled={busy} onPress={() => setPoint(null)}/>}<Text style={ui.small}>Choose the saved point location on this card, or fetch your current GPS position.</Text></View>
+    <View style={ui.card}>
+      <Text style={ui.label}>
+        {point
+          ? location_name || (geocoding_location ? 'Finding city…' : 'Location attached')
+          : 'No location attached'}
+      </Text>
+      {point && (
+        <Text style={location_name ? ui.small : ui.copy}>
+          {point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}
+        </Text>
+      )}
+      {card_point && (
+        <Button
+          title={`Use card location (${card_point.latitude.toFixed(4)}, ${card_point.longitude.toFixed(4)})`}
+          secondary
+          disabled={busy || loading}
+          onPress={() => {
+            setPoint(card_point);
+            setLocationName(null);
+            setGeocodingLocation(true);
+            void decodeLatLngToPlace(card_point)
+              .then((decoded) => {
+                if (mounted.current && decoded) setLocationName(decoded);
+              })
+              .finally(() => {
+                if (mounted.current) setGeocodingLocation(false);
+              });
+          }}
+        />
+      )}
+      <Button title="Use current location · optional" secondary disabled={busy || loading} onPress={() => { void attachLocation(); }}/>
+      {point && (
+        <Button
+          title="Remove location"
+          secondary
+          disabled={busy}
+          onPress={() => {
+            setPoint(null);
+            setLocationName(null);
+            setGeocodingLocation(false);
+          }}
+        />
+      )}
+      <Text style={ui.small}>Choose the saved point location on this card, or fetch your current GPS position.</Text>
+    </View>
     {settings && <Button title="Open Settings" secondary disabled={busy} onPress={() => { void Linking.openSettings().catch(() => setMessage('Open your phone settings manually to change permissions.')); }}/>}
 
     {memory_id && <Button title="Delete memory" destructive disabled={busy || loading} onPress={() => Alert.alert('Delete this memory?', 'It will be removed from this trip.', [{ text: 'Keep', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { void removeMemory(); } }])}/>}

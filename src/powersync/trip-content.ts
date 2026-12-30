@@ -1,5 +1,6 @@
 import type { TripContentMimeType } from '@/backend/api/trip-content';
 import { powersync_db } from './db';
+import { extendTripEndTimeIfNeeded } from './trips';
 
 export type TripContentCardPrivacy = 'private' | 'friends' | 'public';
 
@@ -192,6 +193,11 @@ export async function createTripContentCard(input: {
     [input.id, input.owner_id, input.trip_id, privacy, JSON.stringify(meta_data)],
   );
 
+  if (meta_data.source !== 'track') {
+    const candidate_time = meta_data.captured_at ?? meta_data.created_at;
+    await extendTripEndTimeIfNeeded(input.trip_id, candidate_time).catch(() => null);
+  }
+
   return {
     id: input.id,
     owner_id: input.owner_id,
@@ -217,13 +223,25 @@ export async function updateTripContentCard(input: {
       `UPDATE trip_content_card SET privacy = ?, meta_data = ? WHERE id = ?`,
       [input.privacy, JSON.stringify(meta_data), input.id],
     );
-    return;
+  } else {
+    await powersync_db.execute(
+      `UPDATE trip_content_card SET meta_data = ? WHERE id = ?`,
+      [JSON.stringify(meta_data), input.id],
+    );
   }
 
-  await powersync_db.execute(
-    `UPDATE trip_content_card SET meta_data = ? WHERE id = ?`,
-    [JSON.stringify(meta_data), input.id],
-  );
+  if (meta_data.source !== 'track') {
+    const candidate_time = meta_data.captured_at ?? meta_data.created_at;
+    if (candidate_time) {
+      const card_row = await powersync_db.getOptional<{ trip_id: string | null }>(
+        'SELECT trip_id FROM trip_content_card WHERE id = ?',
+        [input.id],
+      );
+      if (card_row?.trip_id) {
+        await extendTripEndTimeIfNeeded(card_row.trip_id, candidate_time).catch(() => null);
+      }
+    }
+  }
 }
 
 export async function deleteTripContentCard(id: string): Promise<void> {

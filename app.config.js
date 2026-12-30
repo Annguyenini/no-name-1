@@ -40,6 +40,15 @@ const plugins = [
     },
   ],
   'expo-video',
+  [
+    'expo-notifications',
+    {
+      color: '#D46D44',
+      defaultChannel: 'default',
+      enableRemoteNotifications: true,
+      enableBackgroundRemoteNotifications: false,
+    },
+  ],
   '@rnmapbox/maps',
   [
     './plugins/with-expo-widgets',
