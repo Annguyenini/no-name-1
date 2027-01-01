@@ -139,6 +139,7 @@ function movementModeToPredictedState(
   mode: MovementMode,
 ): PredictedMotionState {
   if (!enabled) return 'off';
+  if (mode === 'still') return 'stationary';
   if (!has_fix) return 'searching';
   switch (mode) {
     case 'walking':
@@ -150,7 +151,6 @@ function movementModeToPredictedState(
       return 'driving';
     case 'flying':
       return 'flying';
-    case 'still':
     default:
       return 'stationary';
   }
@@ -712,17 +712,13 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
             : default_geofence_radius_m;
 
         active_adaptive_state = persisted.adaptive_state ?? createInitialAdaptiveState();
-        if (resolved_enabled && active_adaptive_state.tracking_state === 'stationary' && !persisted.stationary_anchor) {
-          // On brand-new tracking session start in moving mode so first GPS fix arrives immediately.
-          active_adaptive_state = {
-            ...active_adaptive_state,
-            tracking_state: 'moving',
-            active_mode: 'walking',
-          };
-        }
         active_stationary_anchor = persisted.stationary_anchor ?? null;
         active_last_accuracy = persisted.last_accuracy;
-        active_predicted_state = resolved_enabled ? persisted.predicted_state : 'off';
+        active_predicted_state = movementModeToPredictedState(
+          resolved_enabled,
+          Boolean(persisted.filter_state.last_accepted),
+          active_adaptive_state.active_mode,
+        );
         active_points_count = persisted.points_count;
         if (persisted.filter_state.last_accepted) {
           active_filter_state = persisted.filter_state;
@@ -991,11 +987,35 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
         }
         setTrackingError('');
 
-        // Stationary state: stop GPS hardware and anchor a 100–150 m geofence!
-        if (active_adaptive_state.tracking_state === 'stationary' && active_stationary_anchor) {
+        // Stationary state: keep GPS hardware off and anchor a 100–150 m geofence.
+        if (active_adaptive_state.tracking_state === 'stationary') {
           await stopLocationUpdatesOnly();
-          const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
-          if (bg?.granted) {
+          let bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
+          if (bg && !bg.granted && bg.canAskAgain) {
+            bg = await Location.requestBackgroundPermissionsAsync().catch(() => null);
+          }
+          if (!active || active_adaptive_state.tracking_state !== 'stationary') return;
+
+          if (!active_stationary_anchor) {
+            let anchor_pos = await Location.getLastKnownPositionAsync({ maxAge: 300_000 }).catch(
+              () => null,
+            );
+            if (!anchor_pos) {
+              anchor_pos = await Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Low,
+              }).catch(() => null);
+            }
+            if (!active || active_adaptive_state.tracking_state !== 'stationary') return;
+            if (anchor_pos) {
+              active_stationary_anchor = {
+                latitude: anchor_pos.coords.latitude,
+                longitude: anchor_pos.coords.longitude,
+              };
+              await persistActiveState();
+            }
+          }
+
+          if (bg?.granted && active_stationary_anchor) {
             try {
               await Location.startGeofencingAsync(stationary_geofence_task, [
                 {
@@ -1011,6 +1031,17 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
             } catch {
               setTrackingError('Geofence unavailable on this build.');
             }
+          } else if (!bg?.granted) {
+            setTrackingError('Allow "All the time" location for background tracking.');
+            appendTelemetryEvent(
+              'state',
+              'Stationary · GPS off (background location needed for geofence)',
+            );
+          } else {
+            appendTelemetryEvent(
+              'state',
+              'Stationary · GPS off (waiting for geofence anchor or wake signals)',
+            );
           }
           bumpSnapshot();
           return;
@@ -1125,17 +1156,15 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     const next = !tracking_enabled;
     setTrackingError('');
     if (next) {
-      active_adaptive_state = {
-        ...createInitialAdaptiveState(),
-        tracking_state: 'moving',
-        active_mode: 'walking',
-      };
-      active_predicted_state = 'searching';
-      appendTelemetryEvent('state', 'Tracking started (Moving / Walking)');
+      active_adaptive_state = createInitialAdaptiveState();
+      active_stationary_anchor = null;
+      active_predicted_state = 'stationary';
+      appendTelemetryEvent('state', 'Tracking started (Stationary · GPS off)');
     } else {
       active_target.enabled = false;
       active_predicted_state = 'off';
       active_adaptive_state = createInitialAdaptiveState();
+      active_stationary_anchor = null;
       appendTelemetryEvent('state', 'Tracking stopped');
       await flushPendingTrackBatch({ force: true });
     }
@@ -1235,7 +1264,9 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
         active_last_speed_kmh = null;
         active_last_fix = null;
         active_points_count = 0;
-        active_predicted_state = tracking_enabled ? 'searching' : 'off';
+        active_predicted_state = tracking_enabled
+          ? movementModeToPredictedState(true, false, active_adaptive_state.active_mode)
+          : 'off';
         setTrackPoints([]);
         appendTelemetryEvent('batch', 'Cleared tracked route and pending buffer');
         syncLiveActivityFromState(true);
