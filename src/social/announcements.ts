@@ -27,6 +27,20 @@ export const app_announcements: readonly AppAnnouncement[] = [
     ].join('\n'),
     published_at: '2026-12-29T12:08:00.000Z',
   },
+  {
+    id: 'announcement:update-2026-12-31',
+    reference_key: 'announced_update_2026_12_31',
+    popup_reference_key: 'popup_update_2026_12_31',
+    title: "What's New: Adaptive GPS & Live Updates",
+    body: [
+      '• Added adaptive GPS tracking with Low, Balanced, and High accuracy plus Stationary sleep/wake.',
+      '• Added GPS Settings (in Profile & Map tools) with custom per-mode intervals and geofence radius.',
+      '• Added GPS Dev Data telemetry for live chip state, sensors, and wake signals.',
+      '• Added batched live GPS uploads (20 pts / 2 min) and atomic card-batch syncing.',
+      '• Connected real-time WebSocket and Push notifications directly to your Updates inbox.',
+    ].join('\n'),
+    published_at: '2026-12-31T22:14:00.000Z',
+  },
 ];
 
 export async function syncAppAnnouncements(

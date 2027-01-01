@@ -1,8 +1,11 @@
-export type TrackingAccuracyMode = 'saver' | 'balanced' | 'high';
+export type TrackingAccuracyMode = 'low' | 'balanced' | 'high';
 
 export interface TrackingProfileConfig {
   mode: TrackingAccuracyMode;
   label: string;
+  precision_label: string;
+  source_label: string;
+  battery_label: string;
   time_interval_ms: number;
   distance_interval_m: number;
   max_accuracy_m: number;
@@ -12,50 +15,62 @@ export interface TrackingProfileConfig {
   pauses_automatically: boolean;
 }
 
-export const default_tracking_mode: TrackingAccuracyMode = 'saver';
+export const default_tracking_mode: TrackingAccuracyMode = 'balanced';
 
 export const tracking_profiles: Record<TrackingAccuracyMode, TrackingProfileConfig> = {
-  saver: {
-    mode: 'saver',
-    label: 'Saver',
-    time_interval_ms: 15_000,
-    distance_interval_m: 25,
-    max_accuracy_m: 65,
-    min_move_m: 20,
-    deferred_interval_ms: 30_000,
-    deferred_distance_m: 50,
-    // Keep false so iOS CoreLocation doesn't permanently stop waking the app after a coffee break.
+  low: {
+    mode: 'low',
+    label: 'Low',
+    precision_label: '~1 km',
+    source_label: 'Cell towers',
+    battery_label: 'Lowest',
+    time_interval_ms: 30_000,
+    distance_interval_m: 150,
+    max_accuracy_m: 1_500,
+    min_move_m: 50,
+    deferred_interval_ms: 120_000,
+    deferred_distance_m: 250,
     pauses_automatically: false,
   },
   balanced: {
     mode: 'balanced',
     label: 'Balanced',
-    time_interval_ms: 8_000,
-    distance_interval_m: 15,
-    max_accuracy_m: 40,
-    min_move_m: 12,
-    deferred_interval_ms: 15_000,
-    deferred_distance_m: 25,
+    precision_label: '~100 m',
+    source_label: 'Wi-Fi + cell (minimal GPS)',
+    battery_label: 'Moderate',
+    time_interval_ms: 15_000,
+    distance_interval_m: 25,
+    max_accuracy_m: 120,
+    min_move_m: 15,
+    deferred_interval_ms: 60_000,
+    deferred_distance_m: 100,
+    // Keep false so iOS CoreLocation doesn't freeze updates; our state machine manages sleep/wake.
     pauses_automatically: false,
   },
   high: {
     mode: 'high',
     label: 'High',
-    time_interval_ms: 4_000,
+    precision_label: '~10 m',
+    source_label: 'Active GPS',
+    battery_label: 'Highest',
+    time_interval_ms: 6_000,
     distance_interval_m: 10,
-    max_accuracy_m: 25,
-    min_move_m: 8,
-    deferred_interval_ms: 5_000,
-    deferred_distance_m: 10,
+    max_accuracy_m: 35,
+    min_move_m: 5,
+    deferred_interval_ms: 30_000,
+    deferred_distance_m: 50,
     pauses_automatically: false,
   },
 };
 
 export function normalizeTrackingMode(raw: string | null | undefined): TrackingAccuracyMode {
-  if (raw === 'saver' || raw === 'balanced' || raw === 'high') {
+  if (raw === 'low' || raw === 'balanced' || raw === 'high') {
     return raw;
   }
-  // Map legacy 'best' setting to battery-friendlier 'high' instead of BestForNavigation.
+  // Migrate legacy profile names cleanly.
+  if (raw === 'saver') {
+    return 'balanced';
+  }
   if (raw === 'best') {
     return 'high';
   }

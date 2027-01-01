@@ -65,6 +65,8 @@ export interface StickerPlacement {
   scale?: number; // multiplier relative to base sticker size (1..2)
 }
 
+export const max_stickers_per_photo = 2;
+
 export interface InstantStickerOption {
   id: InstantStickerId;
   label: string;
@@ -81,6 +83,9 @@ export interface LensExportInput {
   instant_sticker?: InstantStickerId;
   instant_sticker_source?: number | { uri: string };
   instant_sticker_placement?: StickerPlacement | null;
+  instant_sticker_2?: InstantStickerId;
+  instant_sticker_2_source?: number | { uri: string };
+  instant_sticker_placement_2?: StickerPlacement | null;
   captured_at?: string;
 }
 

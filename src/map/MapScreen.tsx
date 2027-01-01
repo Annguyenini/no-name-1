@@ -37,6 +37,7 @@ import { useCurrentTrip } from '@/trips/CurrentTripProvider';
 import { useTutorial } from '@/onboarding/TutorialContext';
 import { TripSummaryCard } from '@/trips/TripSummaryCard';
 import { buildTripSummary, type TripSummaryPoint } from '@/trips/trip-summary';
+import { useTripSteps } from '@/trips/use-trip-steps';
 import { useLocationTracking, type TrackingAccuracyMode } from './LocationTrackingProvider';
 import { TrackingStatusPill } from './TrackingStatusPill';
 import { formatAccuracyText, formatMotionAccuracyRange } from './track-filter';
@@ -47,6 +48,15 @@ import { default_route_line_style, type RouteLineStyle } from './route-line-styl
 import { MemoryThumbnail } from './MemoryThumbnail';
 import MapViewport from './MapViewport';
 import { formatCompactTripDateTime, formatTripDateTime } from '@/trips/trip-date-time';
+
+const tool_icons = {
+  summary: require('../../assets/images/clay/tools/summary.png'),
+  gps: require('../../assets/images/clay/tools/gps.png'),
+  line: require('../../assets/images/clay/tools/line.png'),
+  map: require('../../assets/images/clay/tools/map.png'),
+  light: require('../../assets/images/clay/tools/light.png'),
+  dark: require('../../assets/images/clay/tools/dark.png'),
+} as const;
 
 const list_trip_files_sql =
   'SELECT f.id, f.content_id, f.storage_key, f.upload_time, f.last_modify_time, f.meta_data, f.upload_status, f.file_type, f.mime_type FROM trip_content_files f INNER JOIN trip_content_card c ON c.id = f.content_id WHERE c.trip_id = ?';
@@ -315,6 +325,11 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     const track_count = trip_memories.filter(point => point.is_track_point).length;
     return buildTripSummary(points, media_count, track_count);
   }, [trip_memories, untagged_cards.length]);
+  const displayed_trip_steps = useTripSteps(
+    displayed_trip?.id,
+    displayed_trip?.start_date,
+    displayed_trip?.end_date,
+  );
   // const route_leg_icons = useMemo<RouteLegIcon[]>(
   //   () =>
   //     trip_summary.legs
@@ -351,7 +366,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     [displayed_trip, track_points],
   );
   const accuracy_options: { mode: TrackingAccuracyMode; label: string }[] = [
-    { mode: 'saver', label: 'Saver' },
+    { mode: 'low', label: 'Low' },
     { mode: 'balanced', label: 'Balanced' },
     { mode: 'high', label: 'High' },
   ];
@@ -490,19 +505,19 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     {!unavailable && <View style={[styles.map_tools, { top: insets.top + 138 }]}>
       {tools_open && !demo && <MotionPanel style={styles.tools_menu}>
       {!demo && tools_open && displayed_trip && <Pressable accessibilityRole="button" accessibilityLabel="Trip summary" accessibilityState={{ expanded: summary_panel_open }} onPress={() => { setToolsOpen(false); setSummaryPanelOpen(value => !value); setTrackingPanelOpen(false); setLineToolOpen(false); setStylePanelOpen(false); }} style={({ pressed }) => [styles.map_tool, styles.shadow, summary_panel_open && styles.map_tool_active, { opacity: pressed ? 0.72 : 1 }]}>
-        <Text style={[styles.map_tool_text, summary_panel_open && styles.map_tool_text_active]}>∑</Text>
+        <Image source={tool_icons.summary} contentFit="contain" style={styles.map_tool_icon} />
       </Pressable>}
       {!demo && tools_open && <Pressable accessibilityRole="button" accessibilityLabel="Location tracking controls" accessibilityState={{ expanded: tracking_panel_open }} onPress={() => { setToolsOpen(false); setTrackingPanelOpen(value => !value); setLineToolOpen(false); setSummaryPanelOpen(false); setStylePanelOpen(false); }} style={({ pressed }) => [styles.map_tool, styles.shadow, tracking_enabled && styles.map_tool_tracking, tracking_panel_open && styles.map_tool_active, { opacity: pressed ? 0.72 : 1 }]}>
-        <Text style={[styles.map_tool_text, tracking_enabled && styles.map_tool_tracking_text]}>●</Text>
+        <Image source={tool_icons.gps} contentFit="contain" style={styles.map_tool_icon} />
       </Pressable>}
       {!demo && tools_open && <Pressable accessibilityRole="button" accessibilityLabel="Customize route line" accessibilityState={{ expanded: line_tool_open }} onPress={() => { setToolsOpen(false); setLineToolOpen(value => !value); setTrackingPanelOpen(false); setSummaryPanelOpen(false); setStylePanelOpen(false); }} style={({ pressed }) => [styles.map_tool, styles.shadow, line_tool_open && styles.map_tool_active, { opacity: pressed ? 0.72 : 1 }]}>
-        <Text style={[styles.map_tool_text, line_tool_open && styles.map_tool_text_active]}>〰</Text>
+        <Image source={tool_icons.line} contentFit="contain" style={styles.map_tool_icon} />
       </Pressable>}
       {!demo && tools_open && <Pressable accessibilityRole="button" accessibilityLabel="Map style" accessibilityState={{ expanded: style_panel_open }} onPress={() => { setToolsOpen(false); setStylePanelOpen(value => !value); setLineToolOpen(false); setTrackingPanelOpen(false); setSummaryPanelOpen(false); }} style={({ pressed }) => [styles.map_tool, styles.shadow, style_panel_open && styles.map_tool_active, { opacity: pressed ? 0.72 : 1 }]}>
-        <Text style={[styles.map_tool_text, { fontSize: 11 }, style_panel_open && styles.map_tool_text_active]}>Map</Text>
+        <Image source={tool_icons.map} contentFit="contain" style={styles.map_tool_icon} />
       </Pressable>}
       {!demo && tools_open && <Pressable accessibilityRole="button" accessibilityLabel={`Switch to ${tokens.is_dark ? 'light' : 'dark'} mode`} onPress={() => { toggleLightDark(); setToolsOpen(false); }} style={({ pressed }) => [styles.map_tool, styles.shadow, tokens.is_dark && styles.map_tool_active, { opacity: pressed ? 0.72 : 1 }]}>
-        <Text style={[styles.map_tool_text, { fontSize: 11 }, tokens.is_dark && styles.map_tool_text_active]}>{tokens.is_dark ? 'Light' : 'Dark'}</Text>
+        <Image source={tokens.is_dark ? tool_icons.light : tool_icons.dark} contentFit="contain" style={styles.map_tool_icon} />
       </Pressable>}
       </MotionPanel>}
       {!demo && <Pressable accessibilityRole="button" accessibilityLabel="Map tools" accessibilityState={{ expanded: tools_open }} onPress={() => { const opening = !tools_open; setToolsOpen(opening); setSummaryPanelOpen(false); setTrackingPanelOpen(false); setLineToolOpen(false); setStylePanelOpen(false); if (opening) { void maybeStartMapToolsTutorial(Boolean(displayed_trip)); } }} style={[styles.map_tool, styles.shadow, tools_open && styles.map_tool_active]}><Text style={[styles.map_tool_text, { fontSize: 11 }]}>Tools</Text></Pressable>}
@@ -530,7 +545,7 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
     </View>}
     {!unavailable && !demo && summary_panel_open && displayed_trip && (
       <MotionPanel style={[styles.summary_panel, { top: insets.top + 138 }]}>
-        <TripSummaryCard summary={trip_summary} />
+        <TripSummaryCard summary={trip_summary} steps={displayed_trip_steps} />
       </MotionPanel>
     )}
     {!unavailable && !demo && style_panel_open && (
@@ -621,6 +636,28 @@ export function MapScreen({ onProfile, onUpdates, onOpenTrip, active_trips = [],
             <Text style={styles.reference_pill_text}>Clear route</Text>
           </Pressable>
         )}
+        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setTrackingPanelOpen(false);
+              router.push('/(main)/gps-settings');
+            }}
+            style={styles.reference_pill}
+          >
+            <Text style={styles.reference_pill_text}>GPS settings ↗</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setTrackingPanelOpen(false);
+              router.push('/(main)/gps-dev');
+            }}
+            style={styles.reference_pill}
+          >
+            <Text style={styles.reference_pill_text}>Dev data ↗</Text>
+          </Pressable>
+        </View>
       </MotionPanel>
     )}
     {!unavailable && !demo && line_tool_open && (
@@ -839,6 +876,7 @@ function createStyles(tokens: ThemeTokens) {
     map_tool_tracking: { backgroundColor: c.success_soft, borderColor: c.success },
     map_tool_tracking_text: { color: c.success },
     tracking_pill_active: { borderColor: c.success, backgroundColor: c.success },
+    map_tool_icon: { width: 30, height: 30 },
     map_tool_text: { fontSize: 13, fontWeight: '700', color: c.text_primary },
     map_tool_text_active: { color: c.accent },
     location_icon: { fontSize: 13, color: c.text_primary, transform: [{ rotate: '-45deg' }] },

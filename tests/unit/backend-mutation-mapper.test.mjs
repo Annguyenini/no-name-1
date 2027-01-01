@@ -264,3 +264,67 @@ test('SYNC-06 maps trip_content_files PUT, PATCH (stripping immutable fields), a
     },
   ]);
 });
+
+test('SYNC-07 groups, deduplicates, and chunks card PUTs for atomic cards-batches endpoint', async () => {
+  const m = await loadMapper();
+  const makeCardPut = (trip_id, id, note) => {
+    const mapped = m.mapCrudEntryToBackend(
+      {
+        table: 'trip_content_card',
+        op: 'PUT',
+        id,
+        opData: {
+          trip_id,
+          privacy: 'private',
+          meta_data: JSON.stringify({ note }),
+        },
+      },
+      { trip_id },
+    );
+    return { trip_id, id, request: mapped.requests[0] };
+  };
+
+  // Deduplicates repeated PUTs for the same (trip_id, id), keeping the latest payload.
+  const items = [
+    makeCardPut('trip-1', 'card-1', 'old'),
+    makeCardPut('trip-2', 'card-a', 'other trip'),
+    makeCardPut('trip-1', 'card-1', 'latest'),
+    makeCardPut('trip-1', 'card-2', 'second'),
+  ];
+  const groups = m.buildCardPutGroups(items);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].trip_id, 'trip-1');
+  assert.deepEqual(groups[0].cards, [
+    { id: 'card-1', privacy: 'private', meta_data: { note: 'latest' } },
+    { id: 'card-2', privacy: 'private', meta_data: { note: 'second' } },
+  ]);
+  assert.equal(groups[1].trip_id, 'trip-2');
+  assert.deepEqual(groups[1].cards, [
+    { id: 'card-a', privacy: 'private', meta_data: { note: 'other trip' } },
+  ]);
+
+  const batch_req = m.buildCardBatchRequest(groups[0].trip_id, groups[0].cards);
+  assert.deepEqual(batch_req, {
+    method: 'POST',
+    path: '/trip-content-cards/trip-1/cards-batches',
+    body: {
+      cards: [
+        { id: 'card-1', privacy: 'private', meta_data: { note: 'latest' } },
+        { id: 'card-2', privacy: 'private', meta_data: { note: 'second' } },
+      ],
+    },
+  });
+
+  // Enforces the 100-card backend maximum per request.
+  const many = Array.from({ length: 105 }, (_, i) =>
+    makeCardPut('trip/with slash', `card-${i}`, `n-${i}`),
+  );
+  const chunked = m.buildCardPutGroups(many);
+  assert.equal(chunked.length, 2);
+  assert.equal(chunked[0].cards.length, 100);
+  assert.equal(chunked[1].cards.length, 5);
+  assert.equal(
+    m.buildCardBatchRequest(chunked[0].trip_id, chunked[0].cards).path,
+    '/trip-content-cards/trip%2Fwith%20slash/cards-batches',
+  );
+});

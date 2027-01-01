@@ -15,8 +15,23 @@ import { randomUUID } from 'expo-crypto';
 import { useLocalData } from '@/local/LocalDataProvider';
 import type { TrackPoint } from '@/local/repository';
 import { useProfile } from '@/profile/ProfileProvider';
-import { createTripContentCard } from '@/powersync/trip-content';
+import { createTripContentCardsBatch } from '@/powersync/trip-content';
 import { useCurrentTrip } from '@/trips/CurrentTripProvider';
+import { tripStepsSettingKey } from '@/trips/use-trip-steps';
+import {
+  createMotionSensorController,
+  requestPlatformMotionPermission,
+  type MotionSensorController,
+  type SensorTelemetrySnapshot,
+} from './motion-sensors';
+import {
+  loadPendingTrackBatch,
+  removePendingTrackCardsByIds,
+  savePendingTrackBatch,
+  shouldFlushTrackBatch,
+  takeTrackBatchChunk,
+  type PendingTrackCard,
+} from './track-batch-queue';
 import {
   createEmptyTrackFilterState,
   default_tracking_mode,
@@ -26,12 +41,25 @@ import {
   getMotionStateDisplay,
   haversineMeters,
   normalizeTrackingMode,
-  predictMotionState,
   tracking_profiles,
   type PredictedMotionState,
   type TrackFilterState,
   type TrackingAccuracyMode,
 } from './track-filter';
+import {
+  clampCustomModeInterval,
+  createInitialAdaptiveState,
+  default_geofence_radius_m,
+  mode_configs,
+  recordWakeSignal,
+  resolveModeDistanceInterval,
+  stepAdaptiveStateMachine,
+  type AdaptiveMachineState,
+  type CustomModeIntervals,
+  type MovementMode,
+  type TrackingState,
+  type WakeSignalKind,
+} from './track-state-machine';
 import {
   endTrackingLiveActivity,
   startOrUpdateTrackingLiveActivity,
@@ -40,26 +68,118 @@ import { updateTripTrackingWidget } from './tracking-widget';
 import {
   loadPersistedTrackingState,
   savePersistedTrackingState,
+  type ToggleableMovementMode,
 } from './track-persistence';
 
-export type { PredictedMotionState, TrackingAccuracyMode };
+export type {
+  CustomModeIntervals,
+  MovementMode,
+  PredictedMotionState,
+  SensorTelemetrySnapshot,
+  ToggleableMovementMode,
+  TrackingAccuracyMode,
+  TrackingState,
+  WakeSignalKind,
+};
+
+export interface TelemetryEvent {
+  id: string;
+  at_ms: number;
+  kind: 'state' | 'mode' | 'wake' | 'fix' | 'batch' | 'sensor';
+  message: string;
+}
+
+export interface LastGpsFixSnapshot {
+  latitude: number;
+  longitude: number;
+  accuracy: number | null;
+  altitude: number | null;
+  speed_kmh: number | null;
+  timestamp_ms: number;
+}
+
+export interface ActiveOsLocationConfig {
+  accuracy_label: string;
+  distance_interval_m: number;
+  time_interval_ms: number;
+  deferred_interval_ms: number;
+  deferred_distance_m: number;
+  activity_type: string;
+  gps_active: boolean;
+}
 
 export const background_location_task = 'no-name-background-location-task';
+export const stationary_geofence_task = 'no-name-stationary-geofence-task';
 
 const tracking_setting_key = 'location_tracking_enabled';
 const tracking_accuracy_key = 'location_tracking_accuracy';
+const tracking_custom_intervals_key = 'location_tracking_custom_intervals';
+const tracking_disabled_modes_key = 'location_tracking_disabled_modes';
+const tracking_geofence_radius_key = 'location_tracking_geofence_radius_m';
+
+const live_activity_throttle_ms = 30_000;
+const max_telemetry_log_entries = 40;
 
 const accuracy_map: Record<TrackingAccuracyMode, Location.Accuracy> = {
-  saver: Location.Accuracy.Balanced,
-  balanced: Location.Accuracy.High,
+  low: Location.Accuracy.Low,
+  balanced: Location.Accuracy.Balanced,
   high: Location.Accuracy.High,
 };
 
-const activity_type_map: Record<TrackingAccuracyMode, Location.ActivityType> = {
-  saver: Location.ActivityType.Other,
-  balanced: Location.ActivityType.Fitness,
-  high: Location.ActivityType.AutomotiveNavigation,
-};
+const os_activity_type_map = {
+  other: Location.ActivityType.Other,
+  fitness: Location.ActivityType.Fitness,
+  automotive: Location.ActivityType.AutomotiveNavigation,
+  airborne: Location.ActivityType.Airborne,
+} as const;
+
+function movementModeToPredictedState(
+  enabled: boolean,
+  has_fix: boolean,
+  mode: MovementMode,
+): PredictedMotionState {
+  if (!enabled) return 'off';
+  if (!has_fix) return 'searching';
+  switch (mode) {
+    case 'walking':
+    case 'running':
+      return 'walking';
+    case 'biking':
+      return 'cycling';
+    case 'driving':
+      return 'driving';
+    case 'flying':
+      return 'flying';
+    case 'still':
+    default:
+      return 'stationary';
+  }
+}
+
+function buildActiveOsConfig(
+  tracking_enabled: boolean,
+  tracking_state: TrackingState,
+  active_mode: MovementMode,
+  accuracy: TrackingAccuracyMode,
+  custom_intervals: CustomModeIntervals,
+): ActiveOsLocationConfig {
+  const gps_active = tracking_enabled && tracking_state === 'moving';
+  const effective_mode: MovementMode =
+    active_mode === 'still' ? 'walking' : active_mode;
+  const mode_cfg = mode_configs[effective_mode];
+  const distance_interval_m = gps_active
+    ? resolveModeDistanceInterval(effective_mode, accuracy, custom_intervals)
+    : 0;
+  return {
+    accuracy_label: tracking_profiles[accuracy].label,
+    distance_interval_m,
+    time_interval_ms: gps_active ? mode_cfg.time_interval_ms : 0,
+    deferred_interval_ms: gps_active ? mode_cfg.deferred_interval_ms : 0,
+    deferred_distance_m: gps_active ? mode_cfg.deferred_distance_m : 0,
+    activity_type: gps_active ? mode_cfg.activity_type : 'off',
+    gps_active,
+  };
+}
 
 let active_target: {
   enabled: boolean;
@@ -67,30 +187,162 @@ let active_target: {
   trip_name: string | null;
   owner_id: string | null;
   accuracy_mode: TrackingAccuracyMode;
+  custom_intervals: CustomModeIntervals;
+  disabled_modes: ToggleableMovementMode[];
+  geofence_radius_m: number;
 } = {
   enabled: false,
   trip_id: null,
   trip_name: null,
   owner_id: null,
   accuracy_mode: default_tracking_mode,
+  custom_intervals: {},
+  disabled_modes: [],
+  geofence_radius_m: default_geofence_radius_m,
 };
 
 let active_filter_state: TrackFilterState = createEmptyTrackFilterState();
+let active_adaptive_state: AdaptiveMachineState = createInitialAdaptiveState();
+let active_stationary_anchor: { latitude: number; longitude: number } | null = null;
 let active_last_accuracy: number | null = null;
+let active_last_speed_kmh: number | null = null;
+let active_last_fix: LastGpsFixSnapshot | null = null;
 let active_predicted_state: PredictedMotionState = 'off';
 let active_points_count = 0;
+let last_live_activity_sync_ms = 0;
+let last_live_activity_state: PredictedMotionState = 'off';
 
-function syncLiveActivityFromState() {
+let latest_sensor_snapshot: SensorTelemetrySnapshot = {
+  motion_module_compiled: false,
+  motion_available: false,
+  motion_permission: 'undetermined',
+  slc_available: false,
+  pedometer_available: false,
+  barometer_available: false,
+  motion_activity: null,
+  last_slc: null,
+  pedometer_steps: 0,
+  pedometer_steps_per_min: null,
+  barometer_pressure_hpa: null,
+  barometer_relative_altitude_m: null,
+};
+
+let pending_track_batch: PendingTrackCard[] = [];
+let pending_batch_loaded = false;
+let flush_inflight: Promise<void> | null = null;
+let telemetry_log_buffer: TelemetryEvent[] = [];
+
+let on_background_point: ((point: TrackPoint) => void) | null = null;
+let on_state_snapshot: (() => void) | null = null;
+let on_request_reconfigure_os: (() => void) | null = null;
+
+function appendTelemetryEvent(kind: TelemetryEvent['kind'], message: string): void {
+  const entry: TelemetryEvent = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    at_ms: Date.now(),
+    kind,
+    message,
+  };
+  telemetry_log_buffer = [entry, ...telemetry_log_buffer].slice(0, max_telemetry_log_entries);
+}
+
+function ensurePendingBatchLoaded(): PendingTrackCard[] {
+  if (!pending_batch_loaded) {
+    pending_track_batch = loadPendingTrackBatch();
+    pending_batch_loaded = true;
+  }
+  return pending_track_batch;
+}
+
+function enqueuePendingTrackCard(item: PendingTrackCard): void {
+  const queue = ensurePendingBatchLoaded();
+  if (queue.some((existing) => existing.id === item.id)) return;
+  pending_track_batch = [...queue, item];
+  savePendingTrackBatch(pending_track_batch);
+}
+
+function dropPendingTrackCardsForTrip(trip_id: string): void {
+  const queue = ensurePendingBatchLoaded();
+  const next = queue.filter((item) => item.trip_id !== trip_id);
+  if (next.length !== queue.length) {
+    pending_track_batch = next;
+    savePendingTrackBatch(pending_track_batch);
+  }
+}
+
+async function flushPendingTrackBatch(options?: { force?: boolean }): Promise<void> {
+  if (flush_inflight) {
+    await flush_inflight;
+    if (!options?.force) return;
+  }
+
+  const run = (async () => {
+    while (true) {
+      const queue = ensurePendingBatchLoaded();
+      if (!shouldFlushTrackBatch(queue, Date.now(), { force: options?.force })) {
+        return;
+      }
+      const chunk = takeTrackBatchChunk(queue);
+      if (chunk.length === 0) return;
+      try {
+        await createTripContentCardsBatch(
+          chunk.map((item) => ({
+            id: item.id,
+            owner_id: item.owner_id,
+            trip_id: item.trip_id,
+            privacy: 'private',
+            meta_data: {
+              latitude: item.latitude,
+              longitude: item.longitude,
+              note: null,
+              source: 'track',
+              captured_at: item.recorded_at,
+            },
+          })),
+        );
+        pending_track_batch = removePendingTrackCardsByIds(
+          ensurePendingBatchLoaded(),
+          chunk.map((item) => item.id),
+        );
+        savePendingTrackBatch(pending_track_batch);
+        appendTelemetryEvent('batch', `Flushed ${chunk.length} cards to sync queue`);
+        on_state_snapshot?.();
+      } catch {
+        return;
+      }
+    }
+  })();
+
+  flush_inflight = run;
+  try {
+    await run;
+  } finally {
+    if (flush_inflight === run) {
+      flush_inflight = null;
+    }
+  }
+}
+
+function syncLiveActivityFromState(force = false): void {
   const effective_state: PredictedMotionState = active_target.enabled
     ? active_predicted_state !== 'off'
       ? active_predicted_state
       : 'searching'
     : 'off';
+  const now_ms = Date.now();
+  const state_changed = effective_state !== last_live_activity_state;
+  if (!force && !state_changed && now_ms - last_live_activity_sync_ms < live_activity_throttle_ms) {
+    return;
+  }
+  last_live_activity_sync_ms = now_ms;
+  last_live_activity_state = effective_state;
+
   const display = getMotionStateDisplay(effective_state);
   const range_text = formatMotionAccuracyRange(effective_state);
   const accuracy_text =
     range_text !== '—' ? range_text : formatAccuracyText(active_last_accuracy);
-  const trip_name = active_target.trip_name || (active_target.enabled ? 'Active trip' : 'No active trip');
+  const trip_name =
+    active_target.trip_name || (active_target.enabled ? 'Active trip' : 'No active trip');
 
   updateTripTrackingWidget({
     trip_name,
@@ -101,9 +353,7 @@ function syncLiveActivityFromState() {
     tracking_enabled: active_target.enabled && Boolean(active_target.trip_id),
   });
 
-  if (!active_target.enabled || !active_target.trip_id) {
-    return;
-  }
+  if (!active_target.enabled || !active_target.trip_id) return;
   void startOrUpdateTrackingLiveActivity({
     trip_name,
     state: effective_state,
@@ -114,10 +364,25 @@ function syncLiveActivityFromState() {
     accent_hex: display.accent_hex,
   });
 }
-let on_background_point: ((point: TrackPoint) => void) | null = null;
-let on_fix_stats:
-  | ((accuracy: number | null, skipped_delta: number, motion_state: PredictedMotionState) => void)
-  | null = null;
+
+async function persistActiveState(): Promise<void> {
+  await savePersistedTrackingState({
+    enabled: active_target.enabled,
+    trip_id: active_target.trip_id,
+    trip_name: active_target.trip_name,
+    owner_id: active_target.owner_id,
+    accuracy_mode: active_target.accuracy_mode,
+    last_accuracy: active_last_accuracy,
+    predicted_state: active_predicted_state,
+    points_count: active_points_count,
+    filter_state: active_filter_state,
+    adaptive_state: active_adaptive_state,
+    custom_intervals: active_target.custom_intervals,
+    disabled_modes: active_target.disabled_modes,
+    geofence_radius_m: active_target.geofence_radius_m,
+    stationary_anchor: active_stationary_anchor,
+  });
+}
 
 function toRawFix(location: Location.LocationObject) {
   return {
@@ -130,47 +395,55 @@ function toRawFix(location: Location.LocationObject) {
   };
 }
 
-async function recordTrackedLocation(
-  trip_id: string,
-  owner_id: string,
-  point_data: {
-    latitude: number;
-    longitude: number;
-    accuracy: number | null;
-    altitude: number | null;
-    speed: number | null;
-    timestamp_ms: number;
-  },
-): Promise<TrackPoint> {
-  const id = randomUUID();
-  const recorded_at = new Date(point_data.timestamp_ms).toISOString();
-  const point: TrackPoint = {
-    id,
-    trip_id,
-    latitude: point_data.latitude,
-    longitude: point_data.longitude,
-    accuracy: point_data.accuracy,
-    altitude: point_data.altitude,
-    speed: point_data.speed,
-    recorded_at,
+async function hydrateTargetIfMissing(): Promise<boolean> {
+  if (active_target.enabled && active_target.trip_id && active_target.owner_id) {
+    return true;
+  }
+  const persisted = await loadPersistedTrackingState();
+  if (!persisted.enabled || !persisted.trip_id || !persisted.owner_id) {
+    return false;
+  }
+  active_target = {
+    enabled: persisted.enabled,
+    trip_id: persisted.trip_id,
+    trip_name: persisted.trip_name,
+    owner_id: persisted.owner_id,
+    accuracy_mode: persisted.accuracy_mode,
+    custom_intervals: persisted.custom_intervals ?? {},
+    disabled_modes: persisted.disabled_modes ?? [],
+    geofence_radius_m: persisted.geofence_radius_m ?? default_geofence_radius_m,
   };
+  active_filter_state = persisted.filter_state;
+  active_adaptive_state = persisted.adaptive_state ?? createInitialAdaptiveState();
+  active_stationary_anchor = persisted.stationary_anchor ?? null;
+  active_last_accuracy = persisted.last_accuracy;
+  active_predicted_state = persisted.predicted_state;
+  active_points_count = persisted.points_count;
+  return true;
+}
 
-  // Kept as individual trip_content_card rows for now (batch segment sync planned next).
-  await createTripContentCard({
-    id,
-    owner_id,
-    trip_id,
-    privacy: 'private',
-    meta_data: {
-      latitude: point.latitude,
-      longitude: point.longitude,
-      note: null,
-      source: 'track',
-      captured_at: recorded_at,
-    },
+async function handleWakeSignal(signal: WakeSignalKind, source_label: string): Promise<void> {
+  const ready = await hydrateTargetIfMissing();
+  if (!ready) return;
+  const result = recordWakeSignal(active_adaptive_state, signal, Date.now(), {
+    motion_permission_granted: latest_sensor_snapshot.motion_permission === 'granted',
   });
-
-  return point;
+  active_adaptive_state = result.next_state;
+  appendTelemetryEvent(
+    'wake',
+    `${source_label} → ${result.reason ?? 'recorded'}`,
+  );
+  if (result.should_wake) {
+    active_predicted_state = movementModeToPredictedState(
+      active_target.enabled,
+      Boolean(active_filter_state.last_accepted),
+      active_adaptive_state.active_mode,
+    );
+    syncLiveActivityFromState(true);
+    on_request_reconfigure_os?.();
+  }
+  await persistActiveState();
+  on_state_snapshot?.();
 }
 
 async function processLocationBatch(
@@ -178,127 +451,132 @@ async function processLocationBatch(
   hydrate_if_missing: boolean,
 ): Promise<void> {
   if (!locations.length) return;
-
-  if (hydrate_if_missing && (!active_target.enabled || !active_target.trip_id || !active_target.owner_id)) {
-    const persisted = await loadPersistedTrackingState();
-    if (!persisted.enabled || !persisted.trip_id || !persisted.owner_id) {
-      return;
-    }
-    active_target = {
-      enabled: persisted.enabled,
-      trip_id: persisted.trip_id,
-      trip_name: persisted.trip_name,
-      owner_id: persisted.owner_id,
-      accuracy_mode: persisted.accuracy_mode,
-    };
-    active_filter_state = persisted.filter_state;
-    active_last_accuracy = persisted.last_accuracy;
-    active_predicted_state = persisted.predicted_state;
-    active_points_count = persisted.points_count;
-  }
+  if (hydrate_if_missing && !(await hydrateTargetIfMissing())) return;
 
   const { trip_id, owner_id, accuracy_mode } = active_target;
   if (!trip_id || !owner_id) return;
 
-  // Sort chronologically so out-of-order OS batches evaluate distance/speed accurately.
   const ordered = [...locations].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-  let skipped_delta = 0;
-  let last_accuracy: number | null = active_last_accuracy;
-  let latest_motion_state: PredictedMotionState =
-    active_predicted_state !== 'off'
-      ? active_predicted_state
-      : active_filter_state.last_accepted
-        ? 'stationary'
-        : 'searching';
-  let state_changed = false;
+  let needs_reconfigure = false;
+  let entered_stationary = false;
 
   for (const location of ordered) {
     const raw = toRawFix(location);
     if (raw.accuracy !== null && Number.isFinite(raw.accuracy)) {
-      last_accuracy = raw.accuracy;
+      active_last_accuracy = raw.accuracy;
     }
+
     const prev_anchor = active_filter_state.last_accepted;
-    const speed_hint_state =
-      typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0
-        ? predictMotionState({
-            enabled: true,
-            speed_mps: raw.speed,
-            has_fix: true,
-          })
-        : latest_motion_state;
-    const decision = evaluateTrackFix(
-      active_filter_state,
-      raw,
-      accuracy_mode,
-      speed_hint_state,
-    );
-    active_filter_state = decision.next_state;
-    state_changed = true;
-
-    const computed_distance =
-      prev_anchor && decision.point
-        ? haversineMeters(
-            prev_anchor.latitude,
-            prev_anchor.longitude,
-            decision.point.latitude,
-            decision.point.longitude,
-          )
-        : undefined;
-    const computed_dt =
-      prev_anchor && decision.point ? decision.point.timestamp_ms - prev_anchor.timestamp_ms : undefined;
-
-    // Never overwrite a valid motion state with a noisy/invalid/stale fix.
-    const should_update_state =
-      decision.accept ||
-      decision.reason === 'stationary' ||
-      (typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0);
-
-    if (should_update_state) {
-      latest_motion_state = predictMotionState({
-        enabled: active_target.enabled,
-        speed_mps: raw.speed,
-        reason: decision.reason,
-        has_fix: Boolean(active_filter_state.last_accepted || decision.point),
-        distance_m: computed_distance,
-        dt_ms: computed_dt,
-      });
+    const distance_from_prev = prev_anchor
+      ? haversineMeters(prev_anchor.latitude, prev_anchor.longitude, raw.latitude, raw.longitude)
+      : undefined;
+    const dt_from_prev = prev_anchor ? raw.timestamp_ms - prev_anchor.timestamp_ms : undefined;
+    let speed_kmh: number | null = null;
+    if (typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= 0) {
+      speed_kmh = raw.speed * 3.6;
+    } else if (
+      typeof distance_from_prev === 'number' &&
+      typeof dt_from_prev === 'number' &&
+      dt_from_prev > 0
+    ) {
+      speed_kmh = (distance_from_prev / (dt_from_prev / 1000)) * 3.6;
     }
+    active_last_speed_kmh = speed_kmh;
+    active_last_fix = {
+      latitude: raw.latitude,
+      longitude: raw.longitude,
+      accuracy: raw.accuracy,
+      altitude: raw.altitude,
+      speed_kmh,
+      timestamp_ms: raw.timestamp_ms,
+    };
+
+    const hint_state = movementModeToPredictedState(
+      true,
+      Boolean(prev_anchor),
+      active_adaptive_state.active_mode,
+    );
+    const decision = evaluateTrackFix(active_filter_state, raw, accuracy_mode, hint_state);
+    active_filter_state = decision.next_state;
+
+    // Step the adaptive state machine with GPS + live sensors.
+    const step = stepAdaptiveStateMachine(active_adaptive_state, {
+      now_ms: Date.now(),
+      speed_kmh,
+      motion_activity: latest_sensor_snapshot.motion_activity?.state ?? 'unknown',
+      pedometer_steps_per_min: latest_sensor_snapshot.pedometer_steps_per_min,
+      pressure_hpa: latest_sensor_snapshot.barometer_pressure_hpa,
+    });
+    active_adaptive_state = step.next_state;
+    if (step.event_label) {
+      appendTelemetryEvent(step.changed_state ? 'state' : 'mode', step.event_label);
+    }
+    if (step.changed_state || step.changed_mode) {
+      needs_reconfigure = true;
+    }
+    if (step.entered_stationary) {
+      entered_stationary = true;
+      active_stationary_anchor = { latitude: raw.latitude, longitude: raw.longitude };
+    }
+
+    active_predicted_state = movementModeToPredictedState(
+      active_target.enabled,
+      Boolean(active_filter_state.last_accepted || decision.point),
+      active_adaptive_state.active_mode,
+    );
 
     if (!decision.accept || !decision.point) {
-      skipped_delta += 1;
       continue;
     }
 
-    try {
-      const point = await recordTrackedLocation(trip_id, owner_id, decision.point);
-      active_points_count += 1;
-      on_background_point?.(point);
-    } catch {
-      // Keep processing remaining fixes so a single write failure doesn't stop tracking.
+    const cur_mode = active_adaptive_state.active_mode;
+    if (
+      cur_mode !== 'still' &&
+      active_target.disabled_modes.includes(cur_mode)
+    ) {
+      appendTelemetryEvent('fix', `Skipped (${cur_mode} disabled)`);
+      continue;
     }
+
+    const id = randomUUID();
+    const recorded_at = new Date(decision.point.timestamp_ms).toISOString();
+    const point: TrackPoint = {
+      id,
+      trip_id,
+      latitude: decision.point.latitude,
+      longitude: decision.point.longitude,
+      accuracy: decision.point.accuracy,
+      altitude: decision.point.altitude,
+      speed: decision.point.speed,
+      recorded_at,
+    };
+    enqueuePendingTrackCard({
+      id,
+      owner_id,
+      trip_id,
+      latitude: point.latitude,
+      longitude: point.longitude,
+      recorded_at,
+      queued_at_ms: Date.now(),
+    });
+    active_points_count += 1;
+    appendTelemetryEvent(
+      'fix',
+      `Saved (${active_adaptive_state.active_mode}) ±${Math.round(point.accuracy ?? 0)}m · ${speed_kmh !== null ? speed_kmh.toFixed(1) : '—'} km/h`,
+    );
+    on_background_point?.(point);
   }
 
-  active_last_accuracy = last_accuracy;
-  active_predicted_state = latest_motion_state;
-  on_fix_stats?.(last_accuracy, skipped_delta, latest_motion_state);
-
-  if (state_changed) {
-    syncLiveActivityFromState();
-    await savePersistedTrackingState({
-      enabled: active_target.enabled,
-      trip_id,
-      trip_name: active_target.trip_name,
-      owner_id,
-      accuracy_mode,
-      last_accuracy: active_last_accuracy,
-      predicted_state: active_predicted_state,
-      points_count: active_points_count,
-      filter_state: active_filter_state,
-    });
+  await flushPendingTrackBatch({ force: entered_stationary });
+  syncLiveActivityFromState(needs_reconfigure);
+  await persistActiveState();
+  on_state_snapshot?.();
+  if (needs_reconfigure) {
+    on_request_reconfigure_os?.();
   }
 }
 
-// Background task must be defined at module top level for Expo TaskManager.
+// Top-level background tasks required by Expo TaskManager.
 if (!TaskManager.isTaskDefined(background_location_task)) {
   TaskManager.defineTask<{ locations?: Location.LocationObject[] }>(
     background_location_task,
@@ -309,16 +587,47 @@ if (!TaskManager.isTaskDefined(background_location_task)) {
   );
 }
 
+if (!TaskManager.isTaskDefined(stationary_geofence_task)) {
+  TaskManager.defineTask<{ eventType?: Location.GeofencingEventType }>(
+    stationary_geofence_task,
+    async ({ data, error }) => {
+      if (error) return;
+      if (data?.eventType === Location.GeofencingEventType.Exit) {
+        await handleWakeSignal('geofence', 'Geofence exit');
+      }
+    },
+  );
+}
+
 export interface LocationTrackingContextValue {
   tracking_enabled: boolean;
+  tracking_state: TrackingState;
+  active_mode: MovementMode;
   tracking_accuracy: TrackingAccuracyMode;
+  custom_intervals: CustomModeIntervals;
+  disabled_modes: ToggleableMovementMode[];
+  geofence_radius_m: number;
   tracking_error: string;
   track_points: TrackPoint[];
   last_accuracy: number | null;
+  last_speed_kmh: number | null;
+  last_fix: LastGpsFixSnapshot | null;
   skipped_count: number;
   predicted_state: PredictedMotionState;
+  adaptive_state: AdaptiveMachineState;
+  sensor_telemetry: SensorTelemetrySnapshot;
+  pending_batch_count: number;
+  pending_batch_oldest_ms: number | null;
+  telemetry_log: TelemetryEvent[];
+  active_os_config: ActiveOsLocationConfig;
   toggleTracking: () => Promise<void>;
   setTrackingAccuracy: (mode: TrackingAccuracyMode) => Promise<void>;
+  setCustomModeInterval: (mode: Exclude<MovementMode, 'still'>, distance_m: number | null) => Promise<void>;
+  toggleModeEnabled: (mode: ToggleableMovementMode) => Promise<void>;
+  setGeofenceRadius: (radius_m: number) => Promise<void>;
+  flushPendingBatchNow: () => Promise<void>;
+  requestMotionPermission: () => Promise<void>;
+  simulateWakeSignal: (signal: WakeSignalKind) => Promise<void>;
   clearTrackedRoute: (trip_id: string) => Promise<void>;
 }
 
@@ -336,40 +645,82 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
   const [tracking_enabled, setTrackingEnabled] = useState(false);
   const [tracking_accuracy, setTrackingAccuracyState] =
     useState<TrackingAccuracyMode>(default_tracking_mode);
+  const [custom_intervals, setCustomIntervalsState] = useState<CustomModeIntervals>({});
+  const [disabled_modes, setDisabledModesState] = useState<ToggleableMovementMode[]>([]);
+  const [geofence_radius_m, setGeofenceRadiusState] = useState(default_geofence_radius_m);
   const [tracking_error, setTrackingError] = useState('');
   const [track_points, setTrackPoints] = useState<TrackPoint[]>([]);
-  const [last_accuracy, setLastAccuracy] = useState<number | null>(null);
-  const [skipped_count, setSkippedCount] = useState(0);
-  const [predicted_state, setPredictedState] = useState<PredictedMotionState>('off');
+  const [snapshot_tick, setSnapshotTick] = useState(0);
+  const [reconfigure_key, setReconfigureKey] = useState(0);
+
   const subscription_ref = useRef<Location.LocationSubscription | null>(null);
+  const sensor_controller_ref = useRef<MotionSensorController | null>(null);
   const prev_trip_id_ref = useRef<string | null>(null);
 
-  // Restore saved toggle, mode, anchor, accuracy, and predicted state BEFORE any writes.
+  const bumpSnapshot = useCallback(() => {
+    setSnapshotTick((v) => v + 1);
+  }, []);
+
+  // Hydrate settings and persisted state BEFORE starting OS services.
   useEffect(() => {
     let active = true;
     void Promise.all([
       repo.getSetting(tracking_setting_key),
       repo.getSetting(tracking_accuracy_key),
+      repo.getSetting(tracking_custom_intervals_key),
+      repo.getSetting(tracking_disabled_modes_key),
+      repo.getSetting(tracking_geofence_radius_key),
       loadPersistedTrackingState(),
     ])
-      .then(([enabled_setting, accuracy_setting, persisted]) => {
+      .then(([enabled_raw, accuracy_raw, custom_raw, disabled_raw, radius_raw, persisted]) => {
         if (!active) return;
-        const resolved_enabled = enabled_setting === 'true' || persisted.enabled;
-        const resolved_mode = accuracy_setting
-          ? normalizeTrackingMode(accuracy_setting)
+        const resolved_enabled = enabled_raw === 'true' || persisted.enabled;
+        const resolved_mode = accuracy_raw
+          ? normalizeTrackingMode(accuracy_raw)
           : persisted.accuracy_mode;
+        let resolved_custom: CustomModeIntervals = persisted.custom_intervals ?? {};
+        if (custom_raw) {
+          try {
+            const parsed = JSON.parse(custom_raw) as CustomModeIntervals;
+            if (parsed && typeof parsed === 'object') resolved_custom = parsed;
+          } catch {
+            // Keep default overrides.
+          }
+        }
+        let resolved_disabled: ToggleableMovementMode[] = persisted.disabled_modes ?? [];
+        if (disabled_raw) {
+          try {
+            const parsed = JSON.parse(disabled_raw) as unknown;
+            if (Array.isArray(parsed)) {
+              resolved_disabled = parsed.filter(
+                (item): item is ToggleableMovementMode =>
+                  item === 'walking' ||
+                  item === 'running' ||
+                  item === 'biking' ||
+                  item === 'driving' ||
+                  item === 'flying',
+              );
+            }
+          } catch {
+            // Keep default enabled modes.
+          }
+        }
+        const parsed_radius = radius_raw ? Number(radius_raw) : persisted.geofence_radius_m;
+        const resolved_radius =
+          typeof parsed_radius === 'number' && Number.isFinite(parsed_radius)
+            ? Math.max(100, Math.min(150, Math.round(parsed_radius)))
+            : default_geofence_radius_m;
 
-        setTrackingEnabled(resolved_enabled);
-        setTrackingAccuracyState(resolved_mode);
-        setLastAccuracy(persisted.last_accuracy);
-        setPredictedState(
-          resolved_enabled
-            ? persisted.predicted_state !== 'off'
-              ? persisted.predicted_state
-              : 'searching'
-            : 'off',
-        );
-
+        active_adaptive_state = persisted.adaptive_state ?? createInitialAdaptiveState();
+        if (resolved_enabled && active_adaptive_state.tracking_state === 'stationary' && !persisted.stationary_anchor) {
+          // On brand-new tracking session start in moving mode so first GPS fix arrives immediately.
+          active_adaptive_state = {
+            ...active_adaptive_state,
+            tracking_state: 'moving',
+            active_mode: 'walking',
+          };
+        }
+        active_stationary_anchor = persisted.stationary_anchor ?? null;
         active_last_accuracy = persisted.last_accuracy;
         active_predicted_state = resolved_enabled ? persisted.predicted_state : 'off';
         active_points_count = persisted.points_count;
@@ -377,7 +728,15 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
           active_filter_state = persisted.filter_state;
           prev_trip_id_ref.current = persisted.trip_id;
         }
+        ensurePendingBatchLoaded();
+
+        setTrackingEnabled(resolved_enabled);
+        setTrackingAccuracyState(resolved_mode);
+        setCustomIntervalsState(resolved_custom);
+        setDisabledModesState(resolved_disabled);
+        setGeofenceRadiusState(resolved_radius);
         setHydrated(true);
+        bumpSnapshot();
       })
       .catch(() => {
         if (active) setHydrated(true);
@@ -385,23 +744,16 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
     };
-  }, [repo]);
+  }, [bumpSnapshot, repo]);
 
-  // Keep both RAM target and persisted headless state in sync ONLY after hydration finishes.
+  // Sync RAM target & disk state when user-controlled settings or active trip change.
   useEffect(() => {
     if (!hydrated) return;
     if (prev_trip_id_ref.current && active_trip_id && prev_trip_id_ref.current !== active_trip_id) {
       active_filter_state = createEmptyTrackFilterState();
+      void flushPendingTrackBatch({ force: true });
     }
-    if (active_trip_id) {
-      prev_trip_id_ref.current = active_trip_id;
-    }
-
-    const next_state: PredictedMotionState = tracking_enabled
-      ? predicted_state !== 'off'
-        ? predicted_state
-        : 'searching'
-      : 'off';
+    if (active_trip_id) prev_trip_id_ref.current = active_trip_id;
 
     active_target = {
       enabled: tracking_enabled,
@@ -409,46 +761,42 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
       trip_name: active_trip_name,
       owner_id,
       accuracy_mode: tracking_accuracy,
+      custom_intervals,
+      disabled_modes,
+      geofence_radius_m,
     };
-    active_predicted_state = next_state;
-    active_last_accuracy = last_accuracy;
     active_points_count = track_points.length;
 
-    if (tracking_enabled && active_trip_id) {
-      syncLiveActivityFromState();
-    } else {
-      syncLiveActivityFromState();
+    if (!tracking_enabled || !active_trip_id) {
+      active_predicted_state = 'off';
+      syncLiveActivityFromState(true);
       void endTrackingLiveActivity();
+    } else {
+      active_predicted_state = movementModeToPredictedState(
+        true,
+        Boolean(active_filter_state.last_accepted),
+        active_adaptive_state.active_mode,
+      );
+      syncLiveActivityFromState(true);
     }
 
-    void savePersistedTrackingState({
-      enabled: tracking_enabled,
-      trip_id: active_trip_id,
-      trip_name: active_trip_name,
-      owner_id,
-      accuracy_mode: tracking_accuracy,
-      last_accuracy,
-      predicted_state: next_state,
-      points_count: track_points.length,
-      filter_state: active_filter_state,
-    });
+    void persistActiveState();
   }, [
     active_trip_id,
     active_trip_name,
+    custom_intervals,
+    disabled_modes,
+    geofence_radius_m,
     hydrated,
-    last_accuracy,
     owner_id,
-    predicted_state,
     track_points.length,
     tracking_accuracy,
     tracking_enabled,
   ]);
 
-  // Load persisted track points whenever the active trip changes.
+  // Load persisted track points when active trip changes.
   useEffect(() => {
-    if (!active_trip_id) {
-      return;
-    }
+    if (!active_trip_id) return;
     let active = true;
     void repo
       .listTrackPoints(active_trip_id)
@@ -461,7 +809,88 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     };
   }, [active_trip_id, repo]);
 
-  // Sync latest headless background state and refresh one live fix whenever the app returns to foreground.
+  // Start/stop low-power sensors (Motion Activity, SLC, Pedometer, Barometer) while tracking is on.
+  useEffect(() => {
+    if (!hydrated || !tracking_enabled || !active_trip_id) {
+      sensor_controller_ref.current?.stop();
+      sensor_controller_ref.current = null;
+      return;
+    }
+
+    let active = true;
+    const step_key = tripStepsSettingKey(active_trip_id);
+    let stored_base_steps = 0;
+    let last_saved_steps = 0;
+    let latest_session_steps = 0;
+    void repo
+      .getSetting(step_key)
+      .then((raw) => {
+        if (!active) return;
+        const parsed = raw !== null ? Number(raw) : NaN;
+        if (Number.isFinite(parsed) && parsed > 0) {
+          stored_base_steps = Math.round(parsed);
+          last_saved_steps = stored_base_steps;
+        }
+      })
+      .catch(() => undefined);
+
+    const persistSteps = (force = false) => {
+      const total = stored_base_steps + latest_session_steps;
+      if (total <= last_saved_steps) return;
+      if (!force && total - last_saved_steps < 10) return;
+      last_saved_steps = total;
+      void repo.setSetting(step_key, String(total)).catch(() => undefined);
+    };
+
+    const controller = createMotionSensorController({
+      onMotionActivity: (event) => {
+        if (event.confidence === 'low') return;
+        if (event.state !== 'stationary' && event.state !== 'unknown') {
+          void handleWakeSignal('motion', `Motion (${event.state})`);
+        } else {
+          const step = stepAdaptiveStateMachine(active_adaptive_state, {
+            now_ms: Date.now(),
+            speed_kmh: active_last_speed_kmh,
+            motion_activity: event.state,
+            pedometer_steps_per_min: latest_sensor_snapshot.pedometer_steps_per_min,
+            pressure_hpa: latest_sensor_snapshot.barometer_pressure_hpa,
+          });
+          active_adaptive_state = step.next_state;
+          if (step.event_label) {
+            appendTelemetryEvent(step.changed_state ? 'state' : 'sensor', step.event_label);
+          }
+          if (step.changed_state || step.changed_mode) {
+            setReconfigureKey((v) => v + 1);
+          }
+          bumpSnapshot();
+        }
+      },
+      onSignificantLocation: () => {
+        void handleWakeSignal('cell_wifi', 'Cell / Wi-Fi shift');
+      },
+      onUpdate: (next_snapshot) => {
+        latest_sensor_snapshot = next_snapshot;
+        if (next_snapshot.pedometer_steps > latest_session_steps) {
+          latest_session_steps = next_snapshot.pedometer_steps;
+          persistSteps(false);
+        }
+        bumpSnapshot();
+      },
+    });
+    sensor_controller_ref.current = controller;
+    void controller.start();
+
+    return () => {
+      active = false;
+      persistSteps(true);
+      controller.stop();
+      if (sensor_controller_ref.current === controller) {
+        sensor_controller_ref.current = null;
+      }
+    };
+  }, [active_trip_id, bumpSnapshot, hydrated, repo, tracking_enabled]);
+
+  // Sync headless background state on foreground resume and check batch age periodically.
   useEffect(() => {
     if (!hydrated) return;
     const handleAppState = (next_app_state: AppStateStatus) => {
@@ -470,63 +899,80 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
         const persisted = await loadPersistedTrackingState();
         if (persisted.trip_id === active_trip_id) {
           active_filter_state = persisted.filter_state;
+          active_adaptive_state = persisted.adaptive_state ?? active_adaptive_state;
+          active_stationary_anchor = persisted.stationary_anchor ?? active_stationary_anchor;
           active_last_accuracy = persisted.last_accuracy;
-          active_predicted_state = persisted.predicted_state;
-          setLastAccuracy(persisted.last_accuracy);
-          if (tracking_enabled) {
-            setPredictedState(
-              persisted.predicted_state !== 'off' ? persisted.predicted_state : 'searching',
-            );
-          }
+          active_predicted_state = tracking_enabled ? persisted.predicted_state : 'off';
         }
         if (active_trip_id) {
           const rows = await repo.listTrackPoints(active_trip_id).catch(() => null);
           if (rows) setTrackPoints(rows);
         }
-        if (tracking_enabled && active_trip_id && owner_id) {
-          const fresh =
-            (await Location.getLastKnownPositionAsync({ maxAge: 10_000 }).catch(() => null)) ??
-            (await Location.getCurrentPositionAsync({
-              accuracy: accuracy_map[tracking_accuracy],
-            }).catch(() => null));
-          if (fresh) {
-            await processLocationBatch([fresh], false);
-          }
-        }
+        await flushPendingTrackBatch({ force: false });
+        bumpSnapshot();
       })();
     };
     const sub = AppState.addEventListener('change', handleAppState);
+    const flush_timer = setInterval(() => {
+      void flushPendingTrackBatch({ force: false });
+      bumpSnapshot();
+    }, 30_000);
     return () => {
       sub.remove();
+      clearInterval(flush_timer);
     };
-  }, [active_trip_id, hydrated, owner_id, repo, tracking_accuracy, tracking_enabled]);
+  }, [active_trip_id, bumpSnapshot, hydrated, repo, tracking_enabled]);
 
-  // Manage background TaskManager tracking (with foreground fallback) while tracking is enabled.
+  // Manage OS location service (GPS updates when Moving, Geofence when Stationary).
   useEffect(() => {
     if (!hydrated) return;
     let active = true;
 
-    async function stopBackgroundService() {
+    on_request_reconfigure_os = () => {
+      if (active) setReconfigureKey((v) => v + 1);
+    };
+    on_state_snapshot = () => {
+      if (active) bumpSnapshot();
+    };
+    on_background_point = (point) => {
+      void repo.addTrackPoint(point).catch(() => undefined);
+      if (active) {
+        setTrackPoints((prev) => [...prev, point]);
+      }
+    };
+
+    async function stopLocationUpdatesOnly() {
       if (subscription_ref.current) {
         subscription_ref.current.remove();
         subscription_ref.current = null;
       }
       try {
-        const started = await Location.hasStartedLocationUpdatesAsync(background_location_task);
-        if (started) {
+        if (await Location.hasStartedLocationUpdatesAsync(background_location_task)) {
           await Location.stopLocationUpdatesAsync(background_location_task);
         }
       } catch {
-        // Ignore stop errors when task was never registered natively.
+        // Ignore when task wasn't started natively.
+      }
+    }
+
+    async function stopGeofenceOnly() {
+      try {
+        if (await Location.hasStartedGeofencingAsync(stationary_geofence_task)) {
+          await Location.stopGeofencingAsync(stationary_geofence_task);
+        }
+      } catch {
+        // Ignore when geofence wasn't started natively.
       }
     }
 
     if (!tracking_enabled || !active_trip_id || !owner_id) {
-      on_background_point = null;
-      on_fix_stats = null;
-      void stopBackgroundService();
+      void stopLocationUpdatesOnly();
+      void stopGeofenceOnly();
       return () => {
         active = false;
+        on_background_point = null;
+        on_state_snapshot = null;
+        on_request_reconfigure_os = null;
       };
     }
 
@@ -540,30 +986,50 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
         if (!fg.granted) {
           setTrackingError('Location permission is required for tracking.');
           setTrackingEnabled(false);
-          setPredictedState('off');
           void repo.setSetting(tracking_setting_key, 'false').catch(() => undefined);
           return;
         }
-
-        const profile_cfg = tracking_profiles[tracking_accuracy];
-
         setTrackingError('');
-        on_background_point = (point) => {
-          void repo.addTrackPoint(point).catch(() => undefined);
-          if (active) {
-            setTrackPoints((prev) => [...prev, point]);
+
+        // Stationary state: stop GPS hardware and anchor a 100–150 m geofence!
+        if (active_adaptive_state.tracking_state === 'stationary' && active_stationary_anchor) {
+          await stopLocationUpdatesOnly();
+          const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
+          if (bg?.granted) {
+            try {
+              await Location.startGeofencingAsync(stationary_geofence_task, [
+                {
+                  identifier: 'stationary-anchor',
+                  latitude: active_stationary_anchor.latitude,
+                  longitude: active_stationary_anchor.longitude,
+                  radius: geofence_radius_m,
+                  notifyOnEnter: false,
+                  notifyOnExit: true,
+                },
+              ]);
+              appendTelemetryEvent('state', `Geofence armed (${geofence_radius_m}m), GPS off`);
+            } catch {
+              setTrackingError('Geofence unavailable on this build.');
+            }
           }
-        };
-        on_fix_stats = (accuracy, skipped_delta, motion_state) => {
-          if (!active) return;
-          if (accuracy !== null) {
-            setLastAccuracy(accuracy);
-          }
-          if (skipped_delta > 0) {
-            setSkippedCount((prev) => prev + skipped_delta);
-          }
-          setPredictedState(motion_state);
-        };
+          bumpSnapshot();
+          return;
+        }
+
+        // Moving state: disarm geofence and start adaptive GPS updates.
+        await stopGeofenceOnly();
+        const os_cfg = buildActiveOsConfig(
+          true,
+          'moving',
+          active_adaptive_state.active_mode,
+          tracking_accuracy,
+          custom_intervals,
+        );
+        const mode_key =
+          active_adaptive_state.active_mode === 'still'
+            ? 'walking'
+            : active_adaptive_state.active_mode;
+        const mode_cfg = mode_configs[mode_key];
 
         let bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
         if (bg && !bg.granted && bg.canAskAgain) {
@@ -573,43 +1039,44 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
 
         if (bg?.granted) {
           try {
-            // Restart background location updates cleanly with the latest profile options
-            // (pausesUpdatesAutomatically: false prevents CoreLocation from locking after a stop).
             await Location.startLocationUpdatesAsync(background_location_task, {
               accuracy: accuracy_map[tracking_accuracy],
-              timeInterval: profile_cfg.time_interval_ms,
-              distanceInterval: profile_cfg.distance_interval_m,
-              deferredUpdatesInterval: profile_cfg.deferred_interval_ms,
-              deferredUpdatesDistance: profile_cfg.deferred_distance_m,
-              pausesUpdatesAutomatically: profile_cfg.pauses_automatically,
-              activityType: activity_type_map[tracking_accuracy],
+              timeInterval: os_cfg.time_interval_ms,
+              distanceInterval: os_cfg.distance_interval_m,
+              deferredUpdatesInterval: os_cfg.deferred_interval_ms,
+              deferredUpdatesDistance: os_cfg.deferred_distance_m,
+              pausesUpdatesAutomatically: false,
+              activityType: os_activity_type_map[mode_cfg.activity_type],
               showsBackgroundLocationIndicator: true,
               foregroundService: {
-                notificationTitle: 'Tracking your trip',
-                notificationBody: `Smart ${profile_cfg.label.toLowerCase()} mode is recording movement.`,
+                notificationTitle: `Tracking · ${mode_cfg.label}`,
+                notificationBody: `${os_cfg.accuracy_label} accuracy · every ${os_cfg.distance_interval_m}m`,
               },
             });
-            // Grab one immediate fix so the UI state icon updates right away instead of waiting for deferral.
-            const immediate = await Location.getLastKnownPositionAsync({ maxAge: 10_000 }).catch(
+            appendTelemetryEvent(
+              'mode',
+              `GPS started: ${mode_cfg.label} · ${os_cfg.accuracy_label} · ${os_cfg.distance_interval_m}m`,
+            );
+            const immediate = await Location.getLastKnownPositionAsync({ maxAge: 15_000 }).catch(
               () => null,
             );
             if (immediate && active) {
               void processLocationBatch([immediate], false);
             }
+            bumpSnapshot();
             return;
           } catch {
-            // Fall back to foreground watchPositionAsync if native background service isn't rebuilt yet.
             setTrackingError('Background service unavailable. Tracking in foreground only.');
           }
         } else {
-          setTrackingError('Allow "All the time" location for background tracking. Running in foreground.');
+          setTrackingError('Allow "All the time" location for background tracking.');
         }
 
         const sub = await Location.watchPositionAsync(
           {
             accuracy: accuracy_map[tracking_accuracy],
-            timeInterval: profile_cfg.time_interval_ms,
-            distanceInterval: profile_cfg.distance_interval_m,
+            timeInterval: os_cfg.time_interval_ms,
+            distanceInterval: os_cfg.distance_interval_m,
           },
           (location) => {
             if (!active) return;
@@ -627,7 +1094,6 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
             failure instanceof Error ? failure.message : 'Unable to start location tracking.',
           );
           setTrackingEnabled(false);
-          setPredictedState('off');
         }
       }
     })();
@@ -635,100 +1101,216 @@ export function LocationTrackingProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
       on_background_point = null;
-      on_fix_stats = null;
-      // Only remove the foreground JS subscription on unmount/re-run; keep the native
-      // background task alive while tracking_enabled is true so state keeps updating!
+      on_state_snapshot = null;
+      on_request_reconfigure_os = null;
       if (subscription_ref.current) {
         subscription_ref.current.remove();
         subscription_ref.current = null;
       }
     };
-  }, [active_trip_id, hydrated, owner_id, repo, tracking_accuracy, tracking_enabled]);
+  }, [
+    active_trip_id,
+    bumpSnapshot,
+    custom_intervals,
+    geofence_radius_m,
+    hydrated,
+    owner_id,
+    reconfigure_key,
+    repo,
+    tracking_accuracy,
+    tracking_enabled,
+  ]);
 
   const toggleTracking = useCallback(async () => {
     const next = !tracking_enabled;
     setTrackingError('');
     if (next) {
-      setSkippedCount(0);
-      setPredictedState('searching');
+      active_adaptive_state = {
+        ...createInitialAdaptiveState(),
+        tracking_state: 'moving',
+        active_mode: 'walking',
+      };
+      active_predicted_state = 'searching';
+      appendTelemetryEvent('state', 'Tracking started (Moving / Walking)');
     } else {
-      setPredictedState('off');
       active_target.enabled = false;
       active_predicted_state = 'off';
+      active_adaptive_state = createInitialAdaptiveState();
+      appendTelemetryEvent('state', 'Tracking stopped');
+      await flushPendingTrackBatch({ force: true });
     }
     setTrackingEnabled(next);
+    bumpSnapshot();
     await repo.setSetting(tracking_setting_key, next ? 'true' : 'false').catch(() => undefined);
-  }, [repo, tracking_enabled]);
+  }, [bumpSnapshot, repo, tracking_enabled]);
 
   const setTrackingAccuracy = useCallback(
     async (mode: TrackingAccuracyMode) => {
       const normalized = normalizeTrackingMode(mode);
       setTrackingAccuracyState(normalized);
+      appendTelemetryEvent('mode', `Accuracy set to ${normalized}`);
       await repo.setSetting(tracking_accuracy_key, normalized).catch(() => undefined);
     },
     [repo],
   );
 
+  const setCustomModeInterval = useCallback(
+    async (mode: Exclude<MovementMode, 'still'>, distance_m: number | null) => {
+      setCustomIntervalsState((prev) => {
+        const next: CustomModeIntervals = { ...prev };
+        if (distance_m === null) {
+          delete next[mode];
+        } else {
+          next[mode] = clampCustomModeInterval(mode, distance_m);
+        }
+        void repo
+          .setSetting(tracking_custom_intervals_key, JSON.stringify(next))
+          .catch(() => undefined);
+        return next;
+      });
+      setReconfigureKey((v) => v + 1);
+    },
+    [repo],
+  );
+
+  const toggleModeEnabled = useCallback(
+    async (mode: ToggleableMovementMode) => {
+      setDisabledModesState((prev) => {
+        const exists = prev.includes(mode);
+        const next = exists ? prev.filter((item) => item !== mode) : [...prev, mode];
+        active_target.disabled_modes = next;
+        void repo
+          .setSetting(tracking_disabled_modes_key, JSON.stringify(next))
+          .catch(() => undefined);
+        appendTelemetryEvent('mode', `${mode_configs[mode].label} ${exists ? 'enabled' : 'disabled'}`);
+        return next;
+      });
+      bumpSnapshot();
+    },
+    [bumpSnapshot, repo],
+  );
+
+  const setGeofenceRadius = useCallback(
+    async (radius_m: number) => {
+      const clamped = Math.max(100, Math.min(150, Math.round(radius_m)));
+      setGeofenceRadiusState(clamped);
+      await repo.setSetting(tracking_geofence_radius_key, String(clamped)).catch(() => undefined);
+      setReconfigureKey((v) => v + 1);
+    },
+    [repo],
+  );
+
+  const flushPendingBatchNow = useCallback(async () => {
+    await flushPendingTrackBatch({ force: true });
+    bumpSnapshot();
+  }, [bumpSnapshot]);
+
+  const requestMotionPermission = useCallback(async () => {
+    const status = await requestPlatformMotionPermission();
+    latest_sensor_snapshot = {
+      ...latest_sensor_snapshot,
+      motion_permission: status,
+    };
+    appendTelemetryEvent('sensor', `Motion permission: ${status}`);
+    bumpSnapshot();
+    if (status === 'granted' && tracking_enabled) {
+      setReconfigureKey((v) => v + 1);
+    }
+  }, [bumpSnapshot, tracking_enabled]);
+
+  const simulateWakeSignal = useCallback(
+    async (signal: WakeSignalKind) => {
+      await handleWakeSignal(signal, `Dev simulate (${signal})`);
+    },
+    [],
+  );
+
   const clearTrackedRoute = useCallback(
     async (trip_id: string) => {
+      dropPendingTrackCardsForTrip(trip_id);
       await repo.clearTrackPoints(trip_id);
       if (trip_id === active_trip_id) {
         active_filter_state = createEmptyTrackFilterState();
         active_last_accuracy = null;
+        active_last_speed_kmh = null;
+        active_last_fix = null;
         active_points_count = 0;
         active_predicted_state = tracking_enabled ? 'searching' : 'off';
         setTrackPoints([]);
-        setSkippedCount(0);
-        setLastAccuracy(null);
-        setPredictedState(active_predicted_state);
-        syncLiveActivityFromState();
-        void savePersistedTrackingState({
-          enabled: tracking_enabled,
-          trip_id: active_trip_id,
-          trip_name: active_trip_name,
-          owner_id,
-          accuracy_mode: tracking_accuracy,
-          last_accuracy: null,
-          predicted_state: active_predicted_state,
-          points_count: 0,
-          filter_state: active_filter_state,
-        });
+        appendTelemetryEvent('batch', 'Cleared tracked route and pending buffer');
+        syncLiveActivityFromState(true);
+        await persistActiveState();
+        bumpSnapshot();
       }
     },
-    [active_trip_id, active_trip_name, owner_id, repo, tracking_accuracy, tracking_enabled],
+    [active_trip_id, bumpSnapshot, repo, tracking_enabled],
   );
 
-  const visible_points = useMemo(
-    () => (active_trip_id ? track_points : []),
-    [active_trip_id, track_points],
-  );
-
-  const value = useMemo<LocationTrackingContextValue>(
-    () => ({
+  const value = useMemo<LocationTrackingContextValue>(() => {
+    const batch = ensurePendingBatchLoaded();
+    const oldest_ms =
+      batch.length > 0
+        ? batch.reduce((min, item) => (item.queued_at_ms < min ? item.queued_at_ms : min), batch[0].queued_at_ms)
+        : null;
+    return {
       tracking_enabled,
+      tracking_state: active_adaptive_state.tracking_state,
+      active_mode: active_adaptive_state.active_mode,
       tracking_accuracy,
+      custom_intervals,
+      disabled_modes,
+      geofence_radius_m,
       tracking_error,
-      track_points: visible_points,
-      last_accuracy,
-      skipped_count,
-      predicted_state: tracking_enabled ? predicted_state : 'off',
+      track_points: active_trip_id ? track_points : [],
+      last_accuracy: active_last_accuracy,
+      last_speed_kmh: active_last_speed_kmh,
+      last_fix: active_last_fix,
+      skipped_count: 0,
+      predicted_state: tracking_enabled ? active_predicted_state : 'off',
+      adaptive_state: { ...active_adaptive_state, wake_signals: { ...active_adaptive_state.wake_signals } },
+      sensor_telemetry: { ...latest_sensor_snapshot },
+      pending_batch_count: batch.length,
+      pending_batch_oldest_ms: oldest_ms,
+      telemetry_log: telemetry_log_buffer,
+      active_os_config: buildActiveOsConfig(
+        tracking_enabled,
+        active_adaptive_state.tracking_state,
+        active_adaptive_state.active_mode,
+        tracking_accuracy,
+        custom_intervals,
+      ),
       toggleTracking,
       setTrackingAccuracy,
+      setCustomModeInterval,
+      toggleModeEnabled,
+      setGeofenceRadius,
+      flushPendingBatchNow,
+      requestMotionPermission,
+      simulateWakeSignal,
       clearTrackedRoute,
-    }),
-    [
-      clearTrackedRoute,
-      last_accuracy,
-      predicted_state,
-      setTrackingAccuracy,
-      skipped_count,
-      toggleTracking,
-      tracking_accuracy,
-      tracking_enabled,
-      tracking_error,
-      visible_points,
-    ],
-  );
+    };
+    // snapshot_tick intentionally invalidates memo when module-level sensor/state snapshots update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    active_trip_id,
+    clearTrackedRoute,
+    custom_intervals,
+    disabled_modes,
+    flushPendingBatchNow,
+    geofence_radius_m,
+    requestMotionPermission,
+    setCustomModeInterval,
+    setGeofenceRadius,
+    setTrackingAccuracy,
+    simulateWakeSignal,
+    snapshot_tick,
+    toggleModeEnabled,
+    toggleTracking,
+    track_points,
+    tracking_accuracy,
+    tracking_enabled,
+    tracking_error,
+  ]);
 
   return (
     <tracking_context.Provider value={value}>

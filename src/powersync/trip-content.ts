@@ -23,6 +23,8 @@ export interface TripContentCardMetaData {
   lens_params?: Record<string, number> | null;
   instant_sticker?: string | null;
   instant_sticker_placement?: { x: number; y: number; scale?: number } | null;
+  instant_sticker_2?: string | null;
+  instant_sticker_placement_2?: { x: number; y: number; scale?: number } | null;
   original_local_file_name?: string | null;
   orientation?: 'portrait' | 'landscape' | null;
 }
@@ -171,13 +173,17 @@ export async function getTripContentFile(id: string): Promise<TripContentFile | 
   return row ? mapTripContentFile(row) : null;
 }
 
-export async function createTripContentCard(input: {
+export interface CreateTripContentCardInput {
   id: string;
   owner_id: string;
   trip_id: string;
   privacy?: TripContentCardPrivacy;
   meta_data?: TripContentCardMetaData;
-}): Promise<TripContentCard> {
+}
+
+export async function createTripContentCard(
+  input: CreateTripContentCardInput,
+): Promise<TripContentCard> {
   const now = new Date().toISOString();
   // Cards always default to 'private' unless the caller explicitly chooses another privacy level.
   const privacy: TripContentCardPrivacy = input.privacy ?? 'private';
@@ -205,6 +211,48 @@ export async function createTripContentCard(input: {
     privacy,
     meta_data,
   };
+}
+
+/** Insert multiple content cards in one SQLite transaction so PowerSync uploads them in a single cards-batches call. */
+export async function createTripContentCardsBatch(
+  inputs: readonly CreateTripContentCardInput[],
+): Promise<TripContentCard[]> {
+  if (inputs.length === 0) return [];
+  const now = new Date().toISOString();
+  const cards: TripContentCard[] = inputs.map((input) => {
+    const privacy: TripContentCardPrivacy = input.privacy ?? 'private';
+    const meta_data: TripContentCardMetaData = {
+      ...input.meta_data,
+      created_at: input.meta_data?.created_at ?? now,
+      updated_at: input.meta_data?.updated_at ?? now,
+    };
+    return {
+      id: input.id,
+      owner_id: input.owner_id,
+      trip_id: input.trip_id,
+      privacy,
+      meta_data,
+    };
+  });
+
+  await powersync_db.writeTransaction(async (tx) => {
+    for (const card of cards) {
+      await tx.execute(
+        `INSERT OR IGNORE INTO trip_content_card (id, owner_id, trip_id, privacy, meta_data)
+         VALUES (?, ?, ?, ?, ?)`,
+        [card.id, card.owner_id, card.trip_id, card.privacy, JSON.stringify(card.meta_data)],
+      );
+    }
+  });
+
+  for (const card of cards) {
+    if (card.meta_data.source !== 'track') {
+      const candidate_time = card.meta_data.captured_at ?? card.meta_data.created_at;
+      await extendTripEndTimeIfNeeded(card.trip_id, candidate_time).catch(() => null);
+    }
+  }
+
+  return cards;
 }
 
 export async function updateTripContentCard(input: {

@@ -83,9 +83,10 @@ const plugins = [
         'Allow no name to track your trip route in the background while tracking is turned on.',
       locationAlwaysAndWhenInUsePermission:
         'Allow no name to track your trip route in the background while tracking is turned on.',
-      motionUsagePermission: false,
+      motionUsagePermission:
+        'Allow no name to detect walking, running, biking, driving, and flights so GPS tracking saves battery.',
       locationFullAccuracyPermission: false,
-      isAndroidMotionActivityEnabled: false,
+      isAndroidMotionActivityEnabled: true,
       isIosBackgroundLocationEnabled: true,
       isAndroidBackgroundLocationEnabled: true,
       isAndroidForegroundServiceEnabled: true,

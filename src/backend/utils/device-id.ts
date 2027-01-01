@@ -67,9 +67,7 @@ export async function getOrCreateDeviceId(): Promise<string> {
 }
 
 export function buildDeviceExtra(): Record<string, unknown> {
-  const extra: Record<string, unknown> = {
-    platform: Platform.OS,
-  };
+  const extra: Record<string, unknown> = {};
   if (Device.osName) extra.os_name = Device.osName;
   if (Device.osVersion) extra.os_version = Device.osVersion;
   if (Device.modelName) extra.model_name = Device.modelName;

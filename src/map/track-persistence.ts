@@ -10,6 +10,24 @@ import {
   type TrackingAccuracyMode,
 } from './track-filter';
 
+import {
+  createInitialAdaptiveState,
+  default_geofence_radius_m,
+  type AdaptiveMachineState,
+  type CustomModeIntervals,
+  type MovementMode,
+} from './track-state-machine';
+
+export type ToggleableMovementMode = Exclude<MovementMode, 'still'>;
+
+const valid_toggleable_modes = new Set<ToggleableMovementMode>([
+  'walking',
+  'running',
+  'biking',
+  'driving',
+  'flying',
+]);
+
 const tracking_state_key = 'no-name.tracking_state';
 
 const valid_motion_states = new Set<PredictedMotionState>([
@@ -32,6 +50,11 @@ export interface PersistedTrackingState {
   predicted_state: PredictedMotionState;
   points_count: number;
   filter_state: TrackFilterState;
+  adaptive_state?: AdaptiveMachineState;
+  custom_intervals?: CustomModeIntervals;
+  disabled_modes?: ToggleableMovementMode[];
+  geofence_radius_m?: number;
+  stationary_anchor?: { latitude: number; longitude: number } | null;
 }
 
 function isValidAnchor(value: unknown): value is TrackFilterAnchor {
@@ -58,6 +81,11 @@ export function createDefaultPersistedTrackingState(): PersistedTrackingState {
     predicted_state: 'off',
     points_count: 0,
     filter_state: createEmptyTrackFilterState(),
+    adaptive_state: createInitialAdaptiveState(),
+    custom_intervals: {},
+    disabled_modes: [],
+    geofence_radius_m: default_geofence_radius_m,
+    stationary_anchor: null,
   };
 }
 
@@ -105,6 +133,34 @@ export function parsePersistedTrackingState(raw: string | null | undefined): Per
         last_accepted: isValidAnchor(raw_filter.last_accepted) ? raw_filter.last_accepted : null,
         pending_jump: isValidAnchor(raw_filter.pending_jump) ? raw_filter.pending_jump : null,
       },
+      adaptive_state:
+        parsed.adaptive_state && typeof parsed.adaptive_state === 'object'
+          ? (parsed.adaptive_state as AdaptiveMachineState)
+          : createInitialAdaptiveState(),
+      custom_intervals:
+        parsed.custom_intervals && typeof parsed.custom_intervals === 'object'
+          ? (parsed.custom_intervals as CustomModeIntervals)
+          : {},
+      disabled_modes: Array.isArray(parsed.disabled_modes)
+        ? parsed.disabled_modes.filter(
+            (item): item is ToggleableMovementMode =>
+              typeof item === 'string' && valid_toggleable_modes.has(item as ToggleableMovementMode),
+          )
+        : [],
+      geofence_radius_m:
+        typeof parsed.geofence_radius_m === 'number' && Number.isFinite(parsed.geofence_radius_m)
+          ? Math.max(100, Math.min(150, Math.round(parsed.geofence_radius_m)))
+          : default_geofence_radius_m,
+      stationary_anchor:
+        parsed.stationary_anchor &&
+        typeof parsed.stationary_anchor === 'object' &&
+        typeof (parsed.stationary_anchor as Record<string, unknown>).latitude === 'number' &&
+        typeof (parsed.stationary_anchor as Record<string, unknown>).longitude === 'number'
+          ? {
+              latitude: (parsed.stationary_anchor as Record<string, unknown>).latitude as number,
+              longitude: (parsed.stationary_anchor as Record<string, unknown>).longitude as number,
+            }
+          : null,
     };
   } catch {
     return createDefaultPersistedTrackingState();

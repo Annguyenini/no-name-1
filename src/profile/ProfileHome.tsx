@@ -212,6 +212,27 @@ function Home({ children }: PropsWithChildren) {
                     })}
                   </View>
                 </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open GPS settings"
+                  disabled={blocked}
+                  onPress={() => {
+                    setAccount(false);
+                    router.push('/(main)/gps-settings');
+                  }}
+                  style={[
+                    styles.button,
+                    {
+                      backgroundColor: tokens.colors.surface_subtle,
+                      borderWidth: 1.5,
+                      borderColor: tokens.colors.border,
+                    },
+                    blocked && { opacity: 0.5 },
+                  ]}>
+                  <Text style={[styles.button_text, { color: tokens.colors.text_primary }]}>
+                    GPS settings
+                  </Text>
+                </Pressable>
                 <ReplayTutorialButton blocked={blocked} onOpen={() => setAccount(false)} />
                 {!!message && (
                   <Text accessibilityRole="alert" style={[styles.copy, { color: tokens.colors.destructive }]}>

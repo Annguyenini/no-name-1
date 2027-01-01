@@ -64,6 +64,8 @@ import { StickerMakerModal, useCustomStickers } from '@/stickers';
 import { Button, Feedback, Field, Page, useUiStyles } from '@/features/ui';
 import { TripDateTimeField } from './TripDateTimeField';
 import { decodeLatLngToPlace } from '@/map/reverse-geocode';
+const filter_icon = require('../../assets/images/clay/tools/filter.png');
+
 export default function MemoryEditorScreen() {
     const tokens = useThemeTokens();
     const { styles: ui } = useUiStyles();
@@ -109,6 +111,9 @@ export default function MemoryEditorScreen() {
     const [lens_params, setLensParams] = useState<LensParams>(() => cloneLensParams(clean_lens_params));
     const [instant_sticker, setInstantSticker] = useState<InstantStickerId>(default_instant_sticker_id);
     const [sticker_placement, setStickerPlacement] = useState<StickerPlacement | null>(null);
+    const [instant_sticker_2, setInstantSticker2] = useState<InstantStickerId>(default_instant_sticker_id);
+    const [sticker_placement_2, setStickerPlacement2] = useState<StickerPlacement | null>(null);
+    const [active_sticker_slot, setActiveStickerSlot] = useState<1 | 2>(1);
     const [editing_lens, setEditingLens] = useState(false);
     const [lens_dirty, setLensDirty] = useState(false);
     const [comparing, setComparing] = useState(false);
@@ -141,6 +146,9 @@ export default function MemoryEditorScreen() {
         setLensParams(cloneLensParams(clean_lens_params));
         setInstantSticker(default_instant_sticker_id);
         setStickerPlacement(null);
+        setInstantSticker2(default_instant_sticker_id);
+        setStickerPlacement2(null);
+        setActiveStickerSlot(1);
         setEditingLens(false);
         setLensDirty(false);
         setComparing(false);
@@ -163,16 +171,31 @@ export default function MemoryEditorScreen() {
         [lens_id],
     );
 
-    const handleSelectSticker = useCallback((next_sticker_id: InstantStickerId) => {
-        setInstantSticker(next_sticker_id);
-        if (next_sticker_id === 'none') {
-            setStickerPlacement(null);
-        }
-        setLensDirty(true);
-    }, []);
+    const handleSelectSticker = useCallback(
+        (next_sticker_id: InstantStickerId) => {
+            if (active_sticker_slot === 2) {
+                setInstantSticker2(next_sticker_id);
+                if (next_sticker_id === 'none') {
+                    setStickerPlacement2(null);
+                }
+            } else {
+                setInstantSticker(next_sticker_id);
+                if (next_sticker_id === 'none') {
+                    setStickerPlacement(null);
+                }
+            }
+            setLensDirty(true);
+        },
+        [active_sticker_slot],
+    );
 
     const handleStickerPlacementChange = useCallback((next_placement: StickerPlacement) => {
         setStickerPlacement(next_placement);
+        setLensDirty(true);
+    }, []);
+
+    const handleStickerPlacement2Change = useCallback((next_placement: StickerPlacement) => {
+        setStickerPlacement2(next_placement);
         setLensDirty(true);
     }, []);
 
@@ -189,6 +212,14 @@ export default function MemoryEditorScreen() {
                 }
                 return current;
             });
+            setInstantSticker2((current) => {
+                if (current === sticker_id) {
+                    setStickerPlacement2(null);
+                    setLensDirty(true);
+                    return default_instant_sticker_id;
+                }
+                return current;
+            });
         },
         [deleteCustomSticker],
     );
@@ -198,6 +229,9 @@ export default function MemoryEditorScreen() {
         setLensParams(cloneLensParams(clean_lens_params));
         setInstantSticker(default_instant_sticker_id);
         setStickerPlacement(null);
+        setInstantSticker2(default_instant_sticker_id);
+        setStickerPlacement2(null);
+        setActiveStickerSlot(1);
         setLensDirty(true);
         setEditingLens(false);
         setComparing(false);
@@ -279,13 +313,23 @@ export default function MemoryEditorScreen() {
                                 : cloneLensParams(clean_lens_params),
                         );
                         setInstantSticker(
-                            has_saved_lens && typeof card.meta_data.instant_sticker === 'string'
+                            typeof card.meta_data.instant_sticker === 'string'
                                 ? card.meta_data.instant_sticker
                                 : default_instant_sticker_id,
                         );
                         setStickerPlacement(
-                            has_saved_lens && isValidStickerPlacement(card.meta_data.instant_sticker_placement)
+                            isValidStickerPlacement(card.meta_data.instant_sticker_placement)
                                 ? card.meta_data.instant_sticker_placement
+                                : null,
+                        );
+                        setInstantSticker2(
+                            typeof card.meta_data.instant_sticker_2 === 'string'
+                                ? card.meta_data.instant_sticker_2
+                                : default_instant_sticker_id,
+                        );
+                        setStickerPlacement2(
+                            isValidStickerPlacement(card.meta_data.instant_sticker_placement_2)
+                                ? card.meta_data.instant_sticker_placement_2
                                 : null,
                         );
                         setLensDirty(false);
@@ -440,14 +484,21 @@ export default function MemoryEditorScreen() {
         try {
             assertStorage();
             let file_name = existing_file;
-            const current_is_clean = isCleanLens(lens_id, lens_params);
+            const has_stickers = instant_sticker !== 'none' || instant_sticker_2 !== 'none';
+            const current_is_clean = isCleanLens(lens_id, lens_params) && !has_stickers;
             let next_lens_id: CameraLensId | null = saved_lens_id;
             let next_lens_params: Record<string, number> | null = saved_lens_id ? { ...lens_params } : null;
             let next_instant_sticker: string | null =
-                saved_lens_id === 'instant' && instant_sticker !== 'none' ? instant_sticker : null;
+                instant_sticker !== 'none' ? instant_sticker : null;
             let next_instant_sticker_placement: StickerPlacement | null =
-                saved_lens_id === 'instant' && instant_sticker !== 'none' && isValidStickerPlacement(sticker_placement)
+                instant_sticker !== 'none' && isValidStickerPlacement(sticker_placement)
                     ? sticker_placement
+                    : null;
+            let next_instant_sticker_2: string | null =
+                instant_sticker_2 !== 'none' ? instant_sticker_2 : null;
+            let next_instant_sticker_placement_2: StickerPlacement | null =
+                instant_sticker_2 !== 'none' && isValidStickerPlacement(sticker_placement_2)
+                    ? sticker_placement_2
                     : null;
             let next_original_file_name: string | null = saved_original_file_name;
 
@@ -464,6 +515,8 @@ export default function MemoryEditorScreen() {
                     next_lens_params = null;
                     next_instant_sticker = null;
                     next_instant_sticker_placement = null;
+                    next_instant_sticker_2 = null;
+                    next_instant_sticker_placement_2 = null;
                     next_original_file_name = null;
                 } else {
                     let source_for_lens = raw_edit_source;
@@ -484,8 +537,12 @@ export default function MemoryEditorScreen() {
                     }
 
                     const resolved_sticker =
-                        lens_id === 'instant'
+                        instant_sticker !== 'none'
                             ? resolveInstantSticker(instant_sticker, custom_sticker_options)
+                            : null;
+                    const resolved_sticker_2 =
+                        instant_sticker_2 !== 'none'
+                            ? resolveInstantSticker(instant_sticker_2, custom_sticker_options)
                             : null;
                     const exported = await exportLensedPhoto({
                         source_uri: source_for_lens,
@@ -493,12 +550,14 @@ export default function MemoryEditorScreen() {
                         params: lens_params,
                         caption: caption.trim() || undefined,
                         trip_name: trip_name || undefined,
-                        instant_sticker: lens_id === 'instant' ? instant_sticker : undefined,
+                        instant_sticker: instant_sticker !== 'none' ? instant_sticker : undefined,
                         instant_sticker_source: resolved_sticker?.source,
                         instant_sticker_placement:
-                            lens_id === 'instant' && instant_sticker !== 'none'
-                                ? sticker_placement
-                                : undefined,
+                            instant_sticker !== 'none' ? sticker_placement : undefined,
+                        instant_sticker_2: instant_sticker_2 !== 'none' ? instant_sticker_2 : undefined,
+                        instant_sticker_2_source: resolved_sticker_2?.source,
+                        instant_sticker_placement_2:
+                            instant_sticker_2 !== 'none' ? sticker_placement_2 : undefined,
                         captured_at: card_captured_at ?? captured_at ?? undefined,
                     });
                     if (exported.is_temp) {
@@ -509,15 +568,15 @@ export default function MemoryEditorScreen() {
                     file_name = persisted.file_name;
                     next_lens_id = exported.lens_id;
                     next_lens_params = { ...lens_params };
-                    next_instant_sticker =
-                        exported.lens_id === 'instant' && instant_sticker !== 'none'
-                            ? instant_sticker
-                            : null;
+                    next_instant_sticker = instant_sticker !== 'none' ? instant_sticker : null;
                     next_instant_sticker_placement =
-                        exported.lens_id === 'instant' &&
-                        instant_sticker !== 'none' &&
-                        isValidStickerPlacement(sticker_placement)
+                        instant_sticker !== 'none' && isValidStickerPlacement(sticker_placement)
                             ? sticker_placement
+                            : null;
+                    next_instant_sticker_2 = instant_sticker_2 !== 'none' ? instant_sticker_2 : null;
+                    next_instant_sticker_placement_2 =
+                        instant_sticker_2 !== 'none' && isValidStickerPlacement(sticker_placement_2)
+                            ? sticker_placement_2
                             : null;
                 }
             }
@@ -540,6 +599,8 @@ export default function MemoryEditorScreen() {
                 lens_params: next_lens_params,
                 instant_sticker: next_instant_sticker,
                 instant_sticker_placement: next_instant_sticker_placement,
+                instant_sticker_2: next_instant_sticker_2,
+                instant_sticker_placement_2: next_instant_sticker_placement_2,
                 original_local_file_name: next_original_file_name,
             };
             const mime_type = is_video || isVideoFile(file_name) ? 'video/mp4' as const : 'image/jpeg' as const;
@@ -728,9 +789,14 @@ export default function MemoryEditorScreen() {
               caption={caption}
               trip_name={trip_name || undefined}
               instant_sticker={instant_sticker}
+              instant_sticker_2={instant_sticker_2}
+              active_sticker_slot={active_sticker_slot}
               custom_stickers={custom_sticker_options}
               sticker_placement={sticker_placement}
+              sticker_placement_2={sticker_placement_2}
+              onSelectStickerSlot={setActiveStickerSlot}
               onStickerPlacementChange={handleStickerPlacementChange}
+              onStickerPlacement2Change={handleStickerPlacement2Change}
               comparing={comparing}
               disabled={busy}
               onComparingChange={setComparing}
@@ -758,8 +824,17 @@ export default function MemoryEditorScreen() {
                 editing_lens
                   ? 'Done editing'
                   : is_currently_clean
-                    ? '◎ Edit lens'
-                    : `◎ ${active_lens_preset.label}`
+                    ? 'Edit lens'
+                    : active_lens_preset.label
+              }
+              icon={
+                !editing_lens ? (
+                  <Image
+                    source={filter_icon}
+                    resizeMode="contain"
+                    style={{ width: 20, height: 20 }}
+                  />
+                ) : undefined
               }
               secondary={!editing_lens}
               disabled={busy || loading}
@@ -789,11 +864,14 @@ export default function MemoryEditorScreen() {
               selected_id={lens_id}
               params={lens_params}
               instant_sticker={instant_sticker}
+              instant_sticker_2={instant_sticker_2}
+              active_sticker_slot={active_sticker_slot}
               custom_stickers={custom_sticker_options}
               disabled={busy}
               onSelectLens={handleSelectLens}
               onChangePrimaryPercent={handleChangeLensPrimary}
               onSelectSticker={handleSelectSticker}
+              onSelectStickerSlot={setActiveStickerSlot}
               onPressAddSticker={() => setStickerMakerOpen(true)}
               onDeleteCustomSticker={handleDeleteCustomSticker}
             />

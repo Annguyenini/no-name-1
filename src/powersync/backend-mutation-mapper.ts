@@ -12,6 +12,83 @@ export interface MappedMutationResult {
   skipped_reason?: string;
 }
 
+export const max_card_batch_size = 100;
+
+export interface CardBatchItem {
+  id: string;
+  privacy?: 'private' | 'friends' | 'public';
+  meta_data?: Record<string, unknown>;
+}
+
+export interface CardPutGroup {
+  trip_id: string;
+  cards: CardBatchItem[];
+  /** Individual POST requests used as a safe fallback if the atomic batch returns 409/4xx. */
+  entries: {
+    id: string;
+    request: BackendMutationRequest;
+  }[];
+}
+
+export function buildCardBatchRequest(
+  trip_id: string,
+  cards: CardBatchItem[],
+): BackendMutationRequest {
+  const encoded_trip_id = encodeURIComponent(trip_id);
+  return {
+    method: 'POST',
+    path: `/trip-content-cards/${encoded_trip_id}/cards-batches`,
+    body: { cards },
+  };
+}
+
+export function buildCardPutGroups(
+  items: {
+    trip_id: string;
+    id: string;
+    request: BackendMutationRequest;
+  }[],
+  chunk_size = max_card_batch_size,
+): CardPutGroup[] {
+  const safe_chunk_size = Math.max(1, Math.min(max_card_batch_size, Math.floor(chunk_size)));
+  // Deduplicate by (trip_id, card_id) keeping the latest PUT so createMany never fails on duplicate IDs.
+  const per_trip = new Map<string, Map<string, { id: string; request: BackendMutationRequest }>>();
+  for (const item of items) {
+    let trip_map = per_trip.get(item.trip_id);
+    if (!trip_map) {
+      trip_map = new Map();
+      per_trip.set(item.trip_id, trip_map);
+    }
+    trip_map.delete(item.id);
+    trip_map.set(item.id, { id: item.id, request: item.request });
+  }
+
+  const groups: CardPutGroup[] = [];
+  for (const [trip_id, trip_map] of per_trip.entries()) {
+    const deduped = [...trip_map.values()];
+    for (let offset = 0; offset < deduped.length; offset += safe_chunk_size) {
+      const slice = deduped.slice(offset, offset + safe_chunk_size);
+      const cards: CardBatchItem[] = slice.map(({ id, request }) => {
+        const raw_body = request.body ?? {};
+        const card: CardBatchItem = { id };
+        if (
+          typeof raw_body.privacy === 'string' &&
+          allowed_card_privacies.has(raw_body.privacy)
+        ) {
+          card.privacy = raw_body.privacy as CardBatchItem['privacy'];
+        }
+        const meta_data = parseJsonObjectField(raw_body.meta_data);
+        if (meta_data) {
+          card.meta_data = meta_data;
+        }
+        return card;
+      });
+      groups.push({ trip_id, cards, entries: slice });
+    }
+  }
+  return groups;
+}
+
 const blocked_user_ref_keys = new Set(['__proto__', 'constructor', 'prototype']);
 const boolean_user_ref_keys = new Set([
   'tutorial_completed',

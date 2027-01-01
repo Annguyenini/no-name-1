@@ -34,6 +34,7 @@ import { useLocalQuery } from '@/features/use-local-query';
 import { Button, Empty, Feedback, Page, useUiStyles } from '@/features/ui';
 import { TripSummaryCard } from './TripSummaryCard';
 import { buildTripSummary, type TripSummaryPoint } from './trip-summary';
+import { useTripSteps } from './use-trip-steps';
 import { formatTripDateTime } from './trip-date-time';
 // Fetch all file rows belonging to cards in this trip in one query.
 const list_trip_files_sql =
@@ -246,6 +247,7 @@ export default function TripDetailScreen() {
         }
         return buildTripSummary(points, memories.length, track_memories.length);
     }, [memories, track_memories]);
+    const trip_steps = useTripSteps(trip?.id, trip?.start_date, trip?.end_date);
     const query = useCallback(async (r: TripRepository) => ({ invites: await r.listInvites(id) }), [id]);
     const { value: local_data, loading: local_loading, error: local_error } = useLocalQuery(query, { invites: [] } as Awaited<ReturnType<typeof query>>);
     const data = { trip, memories, invites: local_data.invites };
@@ -387,7 +389,7 @@ export default function TripDetailScreen() {
     {!loading && !data.trip ? <Empty symbol="⌖" title="Trip not available" body="This trip may have been deleted or belongs to another account."/> : data.trip && <>
       {/*<TripMap memories={data.memories} scope={repo.scope} onMemory={editMemory}/><Text style={ui.small}>Only you have access. {data.invites.length ? `${data.invites.length} invitation drafts have not been sent.` : 'No members have been invited.'}</Text>*/}
       <View style={[ui.row, { justifyContent: 'space-between' }]}><Text style={ui.label}>Trip journal</Text><Button title={summary_open ? 'Hide summary' : 'Trip summary'} secondary onPress={() => setSummaryOpen(value => !value)}/></View>
-      {summary_open && <MotionPanel><TripSummaryCard summary={trip_summary}/></MotionPanel>}
+      {summary_open && <MotionPanel><TripSummaryCard summary={trip_summary} steps={trip_steps}/></MotionPanel>}
       {trip_summary.geotagged_count >= 2 && (
         <Button
           title="▶ Replay trip in 3D (beta)"

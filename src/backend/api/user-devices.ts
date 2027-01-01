@@ -1,70 +1,73 @@
+import { Platform } from 'react-native';
 import { buildDeviceExtra, getOrCreateDeviceId } from '../utils/device-id';
 import { ApiError, request } from './client';
+import {
+  parseUserDeviceRecord,
+  sanitizeDeviceBody,
+  type UserDevicePayload,
+  type UserDeviceRecord,
+} from './user-devices.codec';
 
-export interface UserDeviceRecord {
-  device_id: string;
-  user_id: string;
-  extra: Record<string, unknown>;
-}
-
-export interface UserDevicePayload {
-  device_id: string;
-  extra?: Record<string, unknown>;
-}
+export type { UserDevicePayload, UserDeviceRecord };
 
 export type EnsureUserDeviceResult =
   | { status: 'created'; device_id: string; device: UserDeviceRecord }
   | { status: 'exists'; device_id: string };
 
-function sanitizeDeviceBody(input: UserDevicePayload): UserDevicePayload {
-  const body: UserDevicePayload = { device_id: input.device_id };
-  if (input.extra && typeof input.extra === 'object' && !Array.isArray(input.extra)) {
-    body.extra = input.extra;
-  }
-  return body;
-}
-
 export async function registerUserDevice(
   input: UserDevicePayload,
   signal?: AbortSignal,
 ): Promise<UserDeviceRecord> {
-  return request<UserDeviceRecord>('/user-devices/device', {
+  const raw = await request<unknown>('/user-devices/device', {
     method: 'POST',
     body: sanitizeDeviceBody(input),
     authenticated: true,
     signal,
   });
+  return parseUserDeviceRecord(raw);
 }
 
 export async function updateUserDevice(
   input: UserDevicePayload,
   signal?: AbortSignal,
 ): Promise<UserDeviceRecord> {
-  return request<UserDeviceRecord>('/user-devices/device', {
+  const raw = await request<unknown>('/user-devices/device', {
     method: 'PATCH',
     body: sanitizeDeviceBody(input),
     authenticated: true,
     signal,
   });
+  return parseUserDeviceRecord(raw);
+}
+
+export interface EnsureUserDeviceOptions {
+  platform?: string | null;
+  push_token?: string | null;
+  extra?: Record<string, unknown>;
 }
 
 /**
  * Registers the current device on the backend for the authenticated user.
- * If the backend responds with 409 (device_id or user_id already exists),
- * returns peacefully without throwing.
+ * If the backend responds with 409 (duplicate device_id), returns peacefully without throwing.
  */
 export async function ensureUserDeviceRegistered(
-  extra_override?: Record<string, unknown>,
+  options?: EnsureUserDeviceOptions,
   signal?: AbortSignal,
 ): Promise<EnsureUserDeviceResult> {
   const device_id = await getOrCreateDeviceId();
   const extra: Record<string, unknown> = {
     ...buildDeviceExtra(),
-    ...(extra_override && !Array.isArray(extra_override) ? extra_override : {}),
+    ...(options?.extra && !Array.isArray(options.extra) ? options.extra : {}),
+  };
+  const payload: UserDevicePayload = {
+    device_id,
+    platform: options?.platform !== undefined ? options.platform : Platform.OS,
+    ...(options?.push_token !== undefined ? { push_token: options.push_token } : {}),
+    extra,
   };
 
   try {
-    const device = await registerUserDevice({ device_id, extra }, signal);
+    const device = await registerUserDevice(payload, signal);
     return { status: 'created', device_id, device };
   } catch (error: unknown) {
     if (error instanceof ApiError && error.status === 409) {

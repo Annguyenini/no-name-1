@@ -305,6 +305,17 @@ export class TripRepository {
         ));
         return true;
     }
+    async addRealtimeNotice(input: { id: string; title: string; body: string; trip_id?: string | null; created_at?: string }): Promise<void> {
+        await this.write(tx => tx.runAsync(
+            'INSERT OR IGNORE INTO notices(scope,id,title,body,trip_id,created_at) VALUES(?,?,?,?,?,?)',
+            this.scope,
+            input.id,
+            input.title,
+            input.body,
+            input.trip_id ?? null,
+            input.created_at ?? this.now(),
+        ));
+    }
     markRead(id?: string) { return this.write(tx => id ? tx.runAsync('UPDATE notices SET read_at=? WHERE scope=? AND id=?', this.now(), this.scope, id) : tx.runAsync('UPDATE notices SET read_at=? WHERE scope=? AND read_at IS NULL', this.now(), this.scope)); }
     rememberPicker(draft: PhotoDraft) { return this.write(tx => tx.runAsync('INSERT INTO photo_drafts(scope,trip_id,memory_id,source,caption) VALUES(?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET trip_id=excluded.trip_id,memory_id=excluded.memory_id,source=excluded.source,caption=excluded.caption', this.scope, draft.trip_id, draft.memory_id, draft.source, draft.caption)); }
     getPickerDraft() { return this.db.getFirstAsync<PhotoDraft>('SELECT * FROM photo_drafts WHERE scope=?', this.scope); }
